@@ -200,3 +200,15 @@ python = "window_controls.py"
 name = "py_first_frame"
 python = "Demos/Tests/first_frame.py"
 frame = 1
+
+# the main canvas sits out several updates each frame and must keep its contents
+[[case]]
+name = "py_idle_canvas"
+python = "Demos/Tests/idle_canvas.py"
+frame = 25
+
+# depth drawn before the canvas sits out several updates still occludes what comes after
+[[case]]
+name = "py_idle_depth"
+python = "Demos/Tests/idle_depth.py"
+frame = 5
