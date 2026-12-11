@@ -141,6 +141,10 @@ name = "rectangle"
 path = "examples/rectangle.rs"
 
 [[example]]
+name = "segments_spike"
+path = "examples/segments_spike.rs"
+
+[[example]]
 name = "background_image"
 path = "examples/background_image.rs"
 
