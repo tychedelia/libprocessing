@@ -22,6 +22,7 @@ pub mod text;
 pub mod time;
 pub mod transform;
 pub mod uses;
+pub mod visibility;
 
 pub use particles::algebra::{
     GEN_GAUSSIAN, GEN_SIGNED, GEN_UNIFORM, MAP_ABS, MAP_AFFINE, MAP_CLAMP, MAP_EQ, MAP_FLOOR,
@@ -117,6 +118,7 @@ impl Plugin for ProcessingRenderPlugin {
             bevy::camera_controller::pan_camera::PanCameraPlugin,
             text::font::TextPlugin,
         ))
+        .add_plugins(visibility::LayerVisibilityPlugin)
         .add_plugins(render::line::LineMaterialPlugin)
         .add_plugins(ci::CiPlugin);
 

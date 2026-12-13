@@ -117,7 +117,7 @@ mod profile {
     pub fn report(frames: u32) {
         let totals = TOTALS.lock().unwrap().take().unwrap_or_default();
         let mut rows: Vec<_> = totals.into_iter().collect();
-        rows.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1.0));
         for (name, (total, count)) in rows.into_iter().take(70) {
             println!(
                 "{:8.3} ms/frame {:7} calls/frame  {}",
@@ -211,13 +211,76 @@ fn sketch() -> error::Result<()> {
     let rows = count.div_ceil(columns);
     let (cell_w, cell_h) = (800.0 / columns as f32, 600.0 / rows as f32);
 
+    let size: (u32, u32) = std::env::var("BENCH_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((160, 120));
+    let light_range: f32 = std::env::var("BENCH_RANGE")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(60.0);
     let layers: Vec<(Entity, Entity)> = (0..count)
         .map(|_| {
-            let surface = surface_create_offscreen(160, 120, 1.0, TextureFormat::Rgba8UnormSrgb)?;
-            let graphics = graphics_create(surface, 160, 120, TextureFormat::Rgba8UnormSrgb)?;
+            let surface =
+                surface_create_offscreen(size.0, size.1, 1.0, TextureFormat::Rgba8UnormSrgb)?;
+            let graphics = graphics_create(surface, size.0, size.1, TextureFormat::Rgba8UnormSrgb)?;
             Ok((graphics, surface))
         })
         .collect::<error::Result<_>>()?;
+
+    let light_count: usize = std::env::var("BENCH_LIGHTS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let lights: Vec<Vec<Entity>> = layers
+        .iter()
+        .map(|&(graphics, _)| {
+            if light_count == 0 {
+                return Ok(Vec::new());
+            }
+            graphics_mode_3d(graphics)?;
+            (0..light_count)
+                .map(|j| {
+                    let falloff = processing_render::light::Falloff {
+                        reach: Some(light_range * 0.5),
+                        exponent: 2.0,
+                        range: Some(light_range),
+                    };
+                    let hue = j as f32 / light_count as f32;
+                    let light = light_create_point(
+                        graphics,
+                        Color::hsl(hue * 360.0, 0.8, 0.5),
+                        1.0,
+                        falloff,
+                        1.0,
+                    )?;
+                    let side = (light_count as f32).sqrt().ceil() as usize;
+                    let (w, h) = (size.0 as f32, size.1 as f32);
+                    let x = ((j % side) as f32 + 0.5) / side as f32 * w - w * 0.5;
+                    let y = ((j / side) as f32 + 0.5) / side as f32 * h - h * 0.5;
+                    transform_set_position(light, bevy::math::Vec3::new(x, y, light_range * 0.3))?;
+                    Ok(light)
+                })
+                .collect()
+        })
+        .collect::<error::Result<_>>()?;
+
+    if let Ok(mode) = std::env::var("BENCH_CLUSTER") {
+        processing_core::app_mut(|app| {
+            use bevy::light::cluster::ClusterConfig;
+            let config = match mode.as_str() {
+                "single" => ClusterConfig::Single,
+                _ => ClusterConfig::default(),
+            };
+            for &(graphics, _) in &layers {
+                app.world_mut().entity_mut(graphics).insert(config);
+            }
+            Ok(())
+        })?;
+    }
 
     let mut frame = 0u32;
     let mut start = Instant::now();
@@ -240,16 +303,30 @@ fn sketch() -> error::Result<()> {
             )?;
             graphics_record_command(graphics, DrawCommand::NoStroke)?;
             graphics_record_command(graphics, DrawCommand::Fill(Color::WHITE))?;
-            let x = 80.0 + 40.0 * (frame as f32 * 0.05 + i as f32).sin();
-            graphics_record_command(
-                graphics,
-                DrawCommand::Ellipse {
-                    cx: x,
-                    cy: 60.0,
-                    w: 30.0,
-                    h: 30.0,
-                },
-            )?;
+            if light_count > 0 {
+                for &light in &lights[i] {
+                    graphics_record_command(graphics, DrawCommand::Light(light))?;
+                }
+                graphics_record_command(
+                    graphics,
+                    DrawCommand::Box {
+                        width: size.0 as f32,
+                        height: size.1 as f32,
+                        depth: 1.0,
+                    },
+                )?;
+            } else {
+                let x = 80.0 + 40.0 * (frame as f32 * 0.05 + i as f32).sin();
+                graphics_record_command(
+                    graphics,
+                    DrawCommand::Ellipse {
+                        cx: x,
+                        cy: 60.0,
+                        w: 30.0,
+                        h: 30.0,
+                    },
+                )?;
+            }
             graphics_end_draw(graphics)?;
             graphics_record_command(
                 window,
