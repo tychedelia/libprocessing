@@ -262,7 +262,7 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> Result<()> {
 /// Runs a filter over an image's own pixels
 pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Result<()> {
     // extracts the shader and any image the filter samples to the render world
-    app.update();
+    crate::graphics::pump(app);
     crate::image::flush_uploads(app)?;
     let texture = crate::image::texture_for_write(app, image)?;
     let format = texture.format();

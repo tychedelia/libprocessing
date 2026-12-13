@@ -331,7 +331,7 @@ pub fn create_compute(app: &mut App, shader_entity: Entity) -> Result<Entity> {
 
     const MAX_WAIT: u32 = 64;
     for _ in 0..MAX_WAIT {
-        app.update();
+        crate::graphics::pump(app);
         let done = app
             .sub_app_mut(RenderApp)
             .world_mut()

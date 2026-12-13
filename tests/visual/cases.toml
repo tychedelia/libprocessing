@@ -212,3 +212,15 @@ frame = 25
 name = "py_idle_depth"
 python = "Demos/Tests/idle_depth.py"
 frame = 5
+
+# an image, a graphics and a material changed between two draws in a frame: each pair shows red then blue
+[[case]]
+name = "py_edit_after_draw"
+python = "Demos/Tests/edit_after_draw.py"
+frame = 3
+
+# a light used, moved and used again adds a light at each place: left sphere lit on the right, right sphere on both sides
+[[case]]
+name = "py_light_moved"
+python = "Demos/Tests/light_moved.py"
+frame = 3

@@ -21,6 +21,7 @@ pub mod surface;
 pub mod text;
 pub mod time;
 pub mod transform;
+pub mod uses;
 
 pub use particles::algebra::{
     GEN_GAUSSIAN, GEN_SIGNED, GEN_UNIFORM, MAP_ABS, MAP_AFFINE, MAP_CLAMP, MAP_EQ, MAP_FLOOR,
@@ -91,7 +92,7 @@ pub struct ProcessingRenderPlugin;
 impl Plugin for ProcessingRenderPlugin {
     fn build(&self, app: &mut App) {
         use render::material::{add_custom_materials, add_processing_materials};
-        use render::{activate_cameras, clear_flush_transients, flush_draw_commands};
+        use render::{activate_cameras, unqueue};
 
         app.init_resource::<time::ProcessingFrame>();
         app.init_resource::<time::ProcessingFrameRate>();
@@ -125,11 +126,14 @@ impl Plugin for ProcessingRenderPlugin {
             ..Default::default()
         });
 
-        app.add_systems(First, (clear_flush_transients, activate_cameras))
+        app.init_resource::<graphics::QueueOrder>()
+            .init_resource::<uses::QueuedUses>()
+            .init_resource::<render::pool::BatchMaterials>()
+            .add_systems(First, activate_cameras)
+            .add_systems(Last, unqueue)
             .add_systems(
                 Update,
                 (
-                    flush_draw_commands,
                     add_processing_materials,
                     add_custom_materials,
                     particles::material::add_particles_materials,
@@ -390,6 +394,7 @@ pub fn surface_destroy(graphics_entity: Entity) -> error::Result<()> {
 /// Update window size when resized.
 pub fn surface_resize(graphics_entity: Entity, width: u32, height: u32) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(surface::resize, (graphics_entity, width, height))
             .unwrap()
@@ -398,6 +403,7 @@ pub fn surface_resize(graphics_entity: Entity, width: u32, height: u32) -> error
 
 pub fn surface_set_pixel_density(entity: Entity, density: f32) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(surface::set_pixel_density, (entity, density))
             .unwrap()
@@ -559,11 +565,7 @@ pub fn graphics_create(
 
 /// Begin a new draw pass for the graphics surface.
 pub fn graphics_begin_draw(graphics_entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        app.world_mut()
-            .run_system_cached_with(graphics::begin_draw, graphics_entity)
-            .unwrap()
-    })
+    app_mut(|app| graphics::begin_draw(app, graphics_entity))
 }
 
 /// Flush current pending draw commands to the graphics surface.
@@ -588,7 +590,10 @@ pub fn graphics_end_draw(graphics_entity: Entity) -> error::Result<()> {
 
 /// Apply a filter to a graphics canvas.
 pub fn graphics_apply_filter(graphics_entity: Entity, filter_entity: Entity) -> error::Result<()> {
-    app_mut(|app| graphics::apply_filter(app, graphics_entity, filter_entity))
+    app_mut(|app| {
+        uses::touch(app, graphics_entity)?;
+        graphics::apply_filter(app, graphics_entity, filter_entity)
+    })
 }
 
 pub fn filter_create(shader_entity: Entity) -> error::Result<Entity> {
@@ -745,6 +750,7 @@ pub fn graphics_readback(graphics_entity: Entity) -> error::Result<Vec<LinearRgb
 /// Update the graphics surface with new pixel data.
 pub fn graphics_update(graphics_entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, graphics_entity)?;
         let size = app
             .world()
             .get::<graphics::Graphics>(graphics_entity)
@@ -783,7 +789,10 @@ pub fn graphics_set_pixel(
     y: i64,
     color: LinearRgba,
 ) -> error::Result<()> {
-    app_mut(|app| graphics::set_pixel(app, graphics_entity, x, y, color))
+    app_mut(|app| {
+        uses::touch(app, graphics_entity)?;
+        graphics::set_pixel(app, graphics_entity, x, y, color)
+    })
 }
 
 /// Write a block of physical pixels at (`x`, `y`); parts outside the surface are dropped.
@@ -795,7 +804,10 @@ pub fn graphics_update_region(
     height: u32,
     pixels: &[LinearRgba],
 ) -> error::Result<()> {
-    app_mut(|app| graphics::write_region(app, graphics_entity, x, y, width, height, pixels))
+    app_mut(|app| {
+        uses::touch(app, graphics_entity)?;
+        graphics::write_region(app, graphics_entity, x, y, width, height, pixels)
+    })
 }
 
 /// Set the color mode for a graphics entity.
@@ -804,6 +816,7 @@ pub fn graphics_set_color_mode(
     mode: color::ColorMode,
 ) -> error::Result<()> {
     app_mut(|app| {
+        graphics::close(app, graphics_entity)?;
         let mut entity = app
             .world_mut()
             .get_entity_mut(graphics_entity)
@@ -857,6 +870,7 @@ pub fn graphics_mode_2d(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn graphics_orbit_camera(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(camera::enable_orbit_camera, graphics_entity)
             .unwrap()
@@ -865,6 +879,7 @@ pub fn graphics_orbit_camera(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn graphics_free_camera(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(camera::enable_free_camera, graphics_entity)
             .unwrap()
@@ -873,6 +888,7 @@ pub fn graphics_free_camera(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn graphics_pan_camera(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(camera::enable_pan_camera, graphics_entity)
             .unwrap()
@@ -881,6 +897,7 @@ pub fn graphics_pan_camera(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn graphics_disable_camera_controller(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(camera::disable_camera_controller, graphics_entity)
             .unwrap()
@@ -889,6 +906,7 @@ pub fn graphics_disable_camera_controller(graphics_entity: Entity) -> error::Res
 
 pub fn camera_set_distance(entity: Entity, distance: f32) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(camera::set_distance, (entity, distance))
             .unwrap()
@@ -897,6 +915,7 @@ pub fn camera_set_distance(entity: Entity, distance: f32) -> error::Result<()> {
 
 pub fn camera_set_center(entity: Entity, center: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(camera::set_center, (entity, center))
             .unwrap()
@@ -905,6 +924,7 @@ pub fn camera_set_center(entity: Entity, center: Vec3) -> error::Result<()> {
 
 pub fn camera_set_min_distance(entity: Entity, min: f32) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(camera::set_min_distance, (entity, min))
             .unwrap()
@@ -913,6 +933,7 @@ pub fn camera_set_min_distance(entity: Entity, min: f32) -> error::Result<()> {
 
 pub fn camera_set_max_distance(entity: Entity, max: f32) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(camera::set_max_distance, (entity, max))
             .unwrap()
@@ -921,6 +942,7 @@ pub fn camera_set_max_distance(entity: Entity, max: f32) -> error::Result<()> {
 
 pub fn camera_set_speed(entity: Entity, speed: f32) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(camera::set_speed, (entity, speed))
             .unwrap()
@@ -929,6 +951,7 @@ pub fn camera_set_speed(entity: Entity, speed: f32) -> error::Result<()> {
 
 pub fn camera_reset(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, entity)?;
         app.world_mut()
             .run_system_cached_with(camera::reset_camera, entity)
             .unwrap()
@@ -1099,6 +1122,7 @@ pub fn graphics_bloom(
     threshold: f32,
 ) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::bloom, (graphics_entity, intensity, threshold))
             .unwrap()
@@ -1107,6 +1131,7 @@ pub fn graphics_bloom(
 
 pub fn graphics_no_bloom(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::no_bloom, graphics_entity)
             .unwrap()
@@ -1118,6 +1143,7 @@ pub fn graphics_tonemapping(
     tonemapping: bevy::core_pipeline::tonemapping::Tonemapping,
 ) -> error::Result<()> {
     app_mut(|app| {
+        graphics::flush(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::set_tonemapping, (graphics_entity, tonemapping))
             .unwrap()
@@ -1133,6 +1159,7 @@ pub fn graphics_no_tonemapping(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn transform_set_position(entity: Entity, position: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::set_position, (entity, position))
             .unwrap()
@@ -1141,6 +1168,7 @@ pub fn transform_set_position(entity: Entity, position: Vec3) -> error::Result<(
 
 pub fn transform_translate(entity: Entity, offset: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::translate, (entity, offset))
             .unwrap()
@@ -1149,6 +1177,7 @@ pub fn transform_translate(entity: Entity, offset: Vec3) -> error::Result<()> {
 
 pub fn transform_set_rotation(entity: Entity, euler: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::set_rotation, (entity, euler))
             .unwrap()
@@ -1157,6 +1186,7 @@ pub fn transform_set_rotation(entity: Entity, euler: Vec3) -> error::Result<()> 
 
 pub fn transform_rotate_x(entity: Entity, angle: f32) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_x, (entity, angle))
             .unwrap()
@@ -1165,6 +1195,7 @@ pub fn transform_rotate_x(entity: Entity, angle: f32) -> error::Result<()> {
 
 pub fn transform_rotate_y(entity: Entity, angle: f32) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_y, (entity, angle))
             .unwrap()
@@ -1173,6 +1204,7 @@ pub fn transform_rotate_y(entity: Entity, angle: f32) -> error::Result<()> {
 
 pub fn transform_rotate_z(entity: Entity, angle: f32) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_z, (entity, angle))
             .unwrap()
@@ -1181,6 +1213,7 @@ pub fn transform_rotate_z(entity: Entity, angle: f32) -> error::Result<()> {
 
 pub fn transform_rotate_axis(entity: Entity, angle: f32, axis: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_axis, (entity, angle, axis))
             .unwrap()
@@ -1189,6 +1222,7 @@ pub fn transform_rotate_axis(entity: Entity, angle: f32, axis: Vec3) -> error::R
 
 pub fn transform_set_scale(entity: Entity, scale: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::set_scale, (entity, scale))
             .unwrap()
@@ -1197,6 +1231,7 @@ pub fn transform_set_scale(entity: Entity, scale: Vec3) -> error::Result<()> {
 
 pub fn transform_scale(entity: Entity, factor: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::scale, (entity, factor))
             .unwrap()
@@ -1205,6 +1240,7 @@ pub fn transform_scale(entity: Entity, factor: Vec3) -> error::Result<()> {
 
 pub fn transform_look_at(entity: Entity, target: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::look_at, (entity, target))
             .unwrap()
@@ -1222,10 +1258,10 @@ pub fn graphics_camera(entity: Entity, eye: Vec3, center: Vec3, up: Vec3) -> err
     })
 }
 
-/// The current model matrix. Flushes pending draws first.
+/// The current model matrix, after the draws so far.
 pub fn graphics_get_matrix(entity: Entity) -> error::Result<Mat4> {
     app_mut(|app| {
-        graphics::flush(app, entity)?;
+        graphics::close(app, entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::get_matrix, entity)
             .unwrap()
@@ -1235,7 +1271,7 @@ pub fn graphics_get_matrix(entity: Entity) -> error::Result<Mat4> {
 /// Map a point from the current model space to world space (modelX/Y/Z).
 pub fn graphics_model_point(entity: Entity, point: Vec3) -> error::Result<Vec3> {
     app_mut(|app| {
-        graphics::flush(app, entity)?;
+        graphics::close(app, entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::model_point, (entity, point))
             .unwrap()
@@ -1245,7 +1281,7 @@ pub fn graphics_model_point(entity: Entity, point: Vec3) -> error::Result<Vec3> 
 /// Map a point from the current model space to screen space (screenX/Y/Z).
 pub fn graphics_screen_point(entity: Entity, point: Vec3) -> error::Result<Vec3> {
     app_mut(|app| {
-        graphics::flush(app, entity)?;
+        graphics::close(app, entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::screen_point, (entity, point))
             .unwrap()
@@ -1254,6 +1290,7 @@ pub fn graphics_screen_point(entity: Entity, point: Vec3) -> error::Result<Vec3>
 
 pub fn transform_reset(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch_transform(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::reset, entity)
             .unwrap()
@@ -1310,7 +1347,7 @@ pub async fn image_load(path: &str, extension: Option<&str>) -> error::Result<En
 
         // run an update to process asset events
         app_mut(|app| {
-            app.update();
+            crate::graphics::pump(app);
             Ok(())
         })?;
     }
@@ -1340,6 +1377,7 @@ pub fn image_load_status(entity: Entity) -> error::Result<image::LoadStatus> {
 /// Resize an existing image to new size.
 pub fn image_resize(entity: Entity, new_size: Extent3d) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         image::resize(app, entity, new_size)
     })
@@ -1355,6 +1393,7 @@ pub fn image_copy(entity: Entity) -> error::Result<Entity> {
 pub fn image_apply_filter(entity: Entity, filter_entity: Entity) -> error::Result<()> {
     use render::filter::builtin;
     app_mut(|app| {
+        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         render::filter::apply_to_image(app, entity, filter_entity)?;
 
@@ -1400,6 +1439,7 @@ pub fn image_size(entity: Entity) -> error::Result<(u32, u32)> {
 /// render target (which is flushed first so its latest content is copied).
 pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, dst)?;
         image::check_loaded(app.world(), dst)?;
         if !src_is_graphics {
             image::check_loaded(app.world(), src)?;
@@ -1410,7 +1450,7 @@ pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error
         } else {
             // Ensure both images are extracted to the render world (a graphics
             // source is covered by its flush above; a bare image source is not).
-            app.update();
+            crate::graphics::pump(app);
             let handle = app
                 .world()
                 .get::<image::Image>(src)
@@ -1495,6 +1535,7 @@ pub fn image_readback(entity: Entity) -> error::Result<Vec<LinearRgba>> {
 /// Replace every pixel of an image.
 pub fn image_update(entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         let world = app.world_mut();
         let size = world
@@ -1514,6 +1555,7 @@ pub fn image_update(entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> 
 /// format.
 pub fn image_update_raw(entity: Entity, data: &[u8]) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         let world = app.world_mut();
         image::cpu_write(world, entity, data.to_vec())?;
@@ -1537,6 +1579,7 @@ pub fn image_update_region(
     pixels: &[LinearRgba],
 ) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         image::sync_cpu(app, entity)?;
         let world = app.world_mut();
@@ -1554,6 +1597,7 @@ pub fn image_update_region(
 /// Set the sampler for an image (filter mode + wrap modes).
 pub fn image_set_sampler(entity: Entity, filter: u8, wrap_x: u8, wrap_y: u8) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(image::set_sampler, (entity, filter, wrap_x, wrap_y))
             .unwrap()
@@ -1563,7 +1607,7 @@ pub fn image_set_sampler(entity: Entity, filter: u8, wrap_x: u8, wrap_y: u8) -> 
 /// Destroy an existing image and free its resources.
 pub fn image_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        destroy::request(app.world_mut(), move |world| {
+        destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(image::destroy, entity)
                 .unwrap()
@@ -1687,7 +1731,7 @@ pub fn graphics_immediate_light(
 
 pub fn light_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        destroy::request(app.world_mut(), move |world| {
+        destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(light::destroy, entity)
                 .unwrap()
@@ -1851,15 +1895,24 @@ pub fn geometry_create_with_layout(
 }
 
 pub fn geometry_normal(entity: Entity, normal: Vec3) -> error::Result<()> {
-    app_mut(|app| geometry::normal(app.world_mut(), entity, normal))
+    app_mut(|app| {
+        uses::touch(app, entity)?;
+        geometry::normal(app.world_mut(), entity, normal)
+    })
 }
 
 pub fn geometry_color(entity: Entity, color: Color) -> error::Result<()> {
-    app_mut(|app| geometry::color(app.world_mut(), entity, color))
+    app_mut(|app| {
+        uses::touch(app, entity)?;
+        geometry::color(app.world_mut(), entity, color)
+    })
 }
 
 pub fn geometry_uv(entity: Entity, u: f32, v: f32) -> error::Result<()> {
-    app_mut(|app| geometry::uv(app.world_mut(), entity, u, v))
+    app_mut(|app| {
+        uses::touch(app, entity)?;
+        geometry::uv(app.world_mut(), entity, u, v)
+    })
 }
 
 pub fn geometry_attribute(
@@ -1867,7 +1920,10 @@ pub fn geometry_attribute(
     attr_entity: Entity,
     value: AttributeValue,
 ) -> error::Result<()> {
-    app_mut(|app| geometry::attribute(app.world_mut(), geo_entity, attr_entity, value))
+    app_mut(|app| {
+        uses::touch(app, geo_entity)?;
+        geometry::attribute(app.world_mut(), geo_entity, attr_entity, value)
+    })
 }
 
 pub fn geometry_attribute_float(
@@ -1914,6 +1970,7 @@ pub fn geometry_attribute_float4(
 
 pub fn geometry_vertex(entity: Entity, position: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::vertex, (entity, position))
             .unwrap()
@@ -1922,6 +1979,7 @@ pub fn geometry_vertex(entity: Entity, position: Vec3) -> error::Result<()> {
 
 pub fn geometry_index(entity: Entity, i: u32) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::index, (entity, i))
             .unwrap()
@@ -1998,7 +2056,7 @@ pub fn geometry_get_indices(entity: Entity, start: usize, end: usize) -> error::
 
 pub fn geometry_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        destroy::request(app.world_mut(), move |world| {
+        destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(geometry::destroy, entity)
                 .unwrap()
@@ -2008,6 +2066,7 @@ pub fn geometry_destroy(entity: Entity) -> error::Result<()> {
 
 pub fn geometry_set_vertex(entity: Entity, index: u32, position: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_vertex, (entity, index, position))
             .unwrap()
@@ -2016,6 +2075,7 @@ pub fn geometry_set_vertex(entity: Entity, index: u32, position: Vec3) -> error:
 
 pub fn geometry_set_normal(entity: Entity, index: u32, normal: Vec3) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_normal, (entity, index, normal))
             .unwrap()
@@ -2024,6 +2084,7 @@ pub fn geometry_set_normal(entity: Entity, index: u32, normal: Vec3) -> error::R
 
 pub fn geometry_set_color(entity: Entity, index: u32, color: Vec4) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_color, (entity, index, color))
             .unwrap()
@@ -2032,6 +2093,7 @@ pub fn geometry_set_color(entity: Entity, index: u32, color: Vec4) -> error::Res
 
 pub fn geometry_set_uv(entity: Entity, index: u32, uv: Vec2) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_uv, (entity, index, uv))
             .unwrap()
@@ -2080,6 +2142,7 @@ pub fn geometry_set_attribute(
     value: AttributeValue,
 ) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, geo_entity)?;
         let attr = app
             .world()
             .get::<geometry::Attribute>(attr_entity)
@@ -2174,9 +2237,14 @@ pub fn shader_destroy(entity: Entity) -> error::Result<()> {
 
 pub fn material_create_custom(shader: Entity) -> error::Result<Entity> {
     app_mut(|app| {
-        app.world_mut()
+        let material = app
+            .world_mut()
             .run_system_cached_with(material::custom::create_custom, shader)
-            .unwrap()
+            .unwrap()?;
+        app.world_mut()
+            .entity_mut(material)
+            .insert(uses::MaterialBindings::with_shader(shader));
+        Ok(material)
     })
 }
 
@@ -2309,8 +2377,17 @@ pub fn material_set(
     value: shader_value::ShaderValue,
 ) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
+        let name = name.into();
+        if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
+            material
+                .entry::<uses::MaterialBindings>()
+                .or_default()
+                .into_mut()
+                .bind(&name, &value);
+        }
         app.world_mut()
-            .run_system_cached_with(material::set_property, (entity, name.into(), value))
+            .run_system_cached_with(material::set_property, (entity, name, value))
             .unwrap()
     })
 }
@@ -2318,6 +2395,7 @@ pub fn material_set(
 /// Discards a material's fragments with alpha below `cutoff`; `None` keeps them all.
 pub fn material_set_mask(entity: Entity, cutoff: Option<f32>) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_mask, (entity, cutoff))
             .unwrap()
@@ -2326,6 +2404,7 @@ pub fn material_set_mask(entity: Entity, cutoff: Option<f32>) -> error::Result<(
 
 pub fn material_set_double_sided(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_double_sided, (entity, value))
             .unwrap()
@@ -2334,6 +2413,7 @@ pub fn material_set_double_sided(entity: Entity, value: bool) -> error::Result<(
 
 pub fn material_set_unlit(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_unlit, (entity, value))
             .unwrap()
@@ -2342,6 +2422,7 @@ pub fn material_set_unlit(entity: Entity, value: bool) -> error::Result<()> {
 
 pub fn material_set_depth_write(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_depth_write, (entity, value))
             .unwrap()
@@ -2350,6 +2431,7 @@ pub fn material_set_depth_write(entity: Entity, value: bool) -> error::Result<()
 
 pub fn material_set_depth_test(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_depth_test, (entity, value))
             .unwrap()
@@ -2362,6 +2444,7 @@ pub fn material_set_blend_mode(
     blend: Option<render::command::Blend>,
 ) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_blend_mode, (entity, blend))
             .unwrap()
@@ -2370,7 +2453,7 @@ pub fn material_set_blend_mode(
 
 pub fn material_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        destroy::request(app.world_mut(), move |world| {
+        destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(material::destroy, entity)
                 .unwrap()
@@ -2652,7 +2735,7 @@ pub fn buffer_create(size: u64) -> error::Result<Entity> {
             .world_mut()
             .run_system_cached_with(compute::create_buffer, size)
             .unwrap();
-        app.update();
+        crate::graphics::pump(app);
         Ok(entity)
     })
 }
@@ -2666,7 +2749,7 @@ pub fn buffer_create_with_usage(
             .world_mut()
             .run_system_cached_with(compute::create_buffer_with_usage, (size, extra_usage))
             .unwrap();
-        app.update();
+        crate::graphics::pump(app);
         Ok(entity)
     })
 }
@@ -2677,7 +2760,7 @@ pub fn buffer_create_with_data(data: Vec<u8>) -> error::Result<Entity> {
             .world_mut()
             .run_system_cached_with(compute::create_buffer_with_data, data)
             .unwrap();
-        app.update();
+        crate::graphics::pump(app);
         Ok(entity)
     })
 }
@@ -2752,6 +2835,7 @@ fn buffer_write_range(
     exact_size: bool,
 ) -> error::Result<()> {
     app_mut(|app| {
+        uses::touch(app, entity)?;
         let (handle, size) = {
             let buf = app
                 .world()
@@ -2840,7 +2924,7 @@ fn buffer_read_range(entity: Entity, offset: u64, len: u64) -> error::Result<Vec
 
 pub fn buffer_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        destroy::request(app.world_mut(), move |world| {
+        destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(compute::destroy_buffer, entity)
                 .unwrap()
@@ -2859,6 +2943,7 @@ pub fn shader_set(
 ) -> error::Result<()> {
     let name = name.into();
     app_mut(|app| {
+        uses::touch(app, entity)?;
         let handled = app
             .world_mut()
             .run_system_cached_with(
@@ -2885,7 +2970,7 @@ pub fn compute_set(
 
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
-        app.update();
+        graphics::pump(app);
         dispatch_inner(app, entity, x, y, z)
     })
 }
@@ -2902,7 +2987,7 @@ pub(crate) fn compute_dispatch_no_update(
             error::ProcessingError::PipelineNotReady(_)
             | error::ProcessingError::ResourceNotReady(_),
         ) => {
-            app.update();
+            crate::graphics::pump(app);
             dispatch_inner(app, entity, x, y, z)
         }
         r => r,

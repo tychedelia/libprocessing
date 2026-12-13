@@ -41,6 +41,7 @@ use crate::{
     Flush,
     geometry::{Edges, Geometry},
     gltf::GltfNodeTransform,
+    graphics::Queued,
     image::Image,
     light::ProcessingLight,
     material::ProcessingMaterial,
@@ -81,6 +82,7 @@ pub struct RenderResources<'w, 's> {
     line_materials: Res<'w, LineMaterials>,
     line_material_assets: ResMut<'w, Assets<LineMaterial>>,
     wireframe_materials: ResMut<'w, Assets<WireframeMaterial>>,
+    batch_materials: ResMut<'w, pool::BatchMaterials>,
     canvas_sizes: Query<
         'w,
         's,
@@ -325,6 +327,7 @@ pub fn flush_draw_commands(
         )>,
     >,
     p_lights: Query<(&ProcessingLight, &Transform)>,
+    frame: Res<crate::time::ProcessingFrame>,
 ) {
     let materials_changed = res.custom_materials.is_changed();
     res.custom_variants
@@ -1691,13 +1694,20 @@ pub fn flush_draw_commands(
             CameraOutputMode::Skip
         };
     }
-    caches.end_flush();
+    caches.end_flush(frame.0);
+    res.batch_materials.0.end_flush(frame.0);
 }
 
-pub fn activate_cameras(mut cameras: Query<(&mut Camera, Option<&Flush>)>) {
-    for (mut camera, flush) in cameras.iter_mut() {
-        let active = flush.is_some();
-        camera.is_active = active;
+pub fn activate_cameras(mut cameras: Query<(&mut Camera, Has<Queued>)>) {
+    for (mut camera, queued) in cameras.iter_mut() {
+        camera.is_active = queued;
+    }
+}
+
+/// Every queued pass renders in this update.
+pub fn unqueue(mut commands: Commands, queued: Query<Entity, With<Queued>>) {
+    for entity in &queued {
+        commands.entity(entity).remove::<Queued>();
     }
 }
 
@@ -1741,7 +1751,20 @@ fn spawn_mesh(
             takes_fill = is_custom_shader(&untyped.0) || is_pbr_material(&untyped.0);
             material_variant(res, &untyped.0, *blend_state, batch.depth, takes_fill)
         }
-        _ => key.to_material(&mut res.materials, sort_bias(batch.draw_index), batch.depth),
+        _ => {
+            let depth_bias = sort_bias(batch.draw_index);
+            let desc = MaterialDesc {
+                key: key.clone(),
+                base_color: None,
+                instance_fill: false,
+                depth_bias: depth_bias.to_bits(),
+                depth: batch.depth,
+            };
+            let materials = &mut res.materials;
+            res.batch_materials
+                .0
+                .get_or_insert_with(desc, || key.to_material(materials, depth_bias, batch.depth))
+        }
     };
 
     let mut entity = res.commands.spawn((

@@ -677,7 +677,7 @@ pub fn resize(app: &mut App, entity: Entity, new_size: Extent3d) -> Result<()> {
     }
 
     // re-prepares the asset's texture at the new size, then the result lands in it
-    app.update();
+    crate::graphics::pump(app);
     let dst = gpu_image(app, entity)?;
     if dst.texture_descriptor.size != new_size {
         return Err(ProcessingError::ImageNotFound);
@@ -1173,7 +1173,7 @@ pub fn texture_for_write(app: &mut App, entity: Entity) -> Result<Texture> {
 fn gpu_texture(app: &mut App, entity: Entity) -> Result<Texture> {
     // a new image has no texture until a frame prepares it
     if gpu_image(app, entity).is_err() {
-        app.update();
+        crate::graphics::pump(app);
     }
     Ok(gpu_image(app, entity)?.texture.clone())
 }

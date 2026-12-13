@@ -1098,7 +1098,7 @@ impl Plugin for CustomMaterialPlugin {
             .init_resource::<CustomVariants>()
             .add_systems(
                 Update,
-                reload_shaders.before(crate::render::flush_draw_commands),
+                reload_shaders.before(crate::render::material::add_custom_materials),
             )
             .add_systems(
                 PostUpdate,

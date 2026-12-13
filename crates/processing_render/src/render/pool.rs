@@ -165,12 +165,13 @@ impl DrawPool {
     }
 }
 
-/// How many flushes a cached asset survives without being asked for.
-const KEEP_FLUSHES: u64 = 8;
+/// How many frames a cached asset survives without being asked for.
+const KEEP_FRAMES: u64 = 8;
 
-/// One value per distinct key, dropped after `KEEP_FLUSHES` flushes unused.
+/// One value per distinct key, dropped after `KEEP_FRAMES` frames unused.
 pub struct Cache<K, V> {
     tick: u64,
+    frame: Option<u32>,
     map: HashMap<K, (V, u64)>,
 }
 
@@ -178,6 +179,7 @@ impl<K, V> Default for Cache<K, V> {
     fn default() -> Self {
         Self {
             tick: 0,
+            frame: None,
             map: HashMap::default(),
         }
     }
@@ -191,10 +193,14 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
         entry.0.clone()
     }
 
-    fn end_flush(&mut self) {
+    pub(crate) fn end_flush(&mut self, frame: u32) {
+        if self.frame == Some(frame) {
+            return;
+        }
+        self.frame = Some(frame);
         self.tick += 1;
         let tick = self.tick;
-        self.map.retain(|_, (_, used)| *used + KEEP_FLUSHES >= tick);
+        self.map.retain(|_, (_, used)| *used + KEEP_FRAMES >= tick);
     }
 }
 
@@ -232,6 +238,10 @@ pub enum ShapeKey {
     ConicalFrustum { top: u32, detail: u32 },
 }
 
+/// The materials of batched immediate shapes, across graphics and frames.
+#[derive(Resource, Default)]
+pub struct BatchMaterials(pub Cache<MaterialDesc, UntypedHandle>);
+
 /// The assets mesh draws share, across graphics and frames.
 #[derive(Default)]
 pub struct DrawCaches {
@@ -241,9 +251,9 @@ pub struct DrawCaches {
 }
 
 impl DrawCaches {
-    pub fn end_flush(&mut self) {
-        self.materials.end_flush();
-        self.wireframes.end_flush();
-        self.shapes.end_flush();
+    pub fn end_flush(&mut self, frame: u32) {
+        self.materials.end_flush(frame);
+        self.wireframes.end_flush(frame);
+        self.shapes.end_flush(frame);
     }
 }

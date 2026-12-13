@@ -145,6 +145,10 @@ name = "segments_spike"
 path = "examples/segments_spike.rs"
 
 [[example]]
+name = "bench_many_graphics"
+path = "examples/bench_many_graphics.rs"
+
+[[example]]
 name = "background_image"
 path = "examples/background_image.rs"
 

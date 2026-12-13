@@ -5,9 +5,9 @@
 //! configured to render to a specific surface (either a window or an offscreen image).
 use bevy::{
     camera::{
-        CameraMainTexture, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
-        ClearColorConfig, Hdr, ImageRenderTarget, MainTexture, MsaaWriteback, Projection,
-        RenderTarget, visibility::RenderLayers,
+        CameraMainTexture, CameraMainTextureUsages, CameraProjection, ClearColorConfig, Hdr,
+        ImageRenderTarget, MainTexture, MsaaWriteback, Projection, RenderTarget,
+        visibility::RenderLayers,
     },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     ecs::query::QueryEntityError,
@@ -67,6 +67,10 @@ pub struct Graphics {
     /// Part of `pixels` written by `set` and not uploaded yet
     dirty: Option<URect>,
 }
+
+/// The surface a graphics renders into, which draws of the graphics as an image refer to.
+#[derive(Component, Clone, Copy)]
+pub struct GraphicsSurface(pub Entity);
 
 pub fn view_target(app: &mut App, entity: Entity) -> Result<&ViewTarget> {
     let rw = app.sub_app_mut(RenderApp).world_mut();
@@ -352,6 +356,7 @@ pub fn create(
         (
             crate::color::ColorMode::default(),
             crate::render::pool::DrawPool::default(),
+            GraphicsSurface(surface_entity),
         ),
         SurfaceSize(width, height),
         Graphics {
@@ -772,7 +777,17 @@ pub fn destroy(
     Ok(())
 }
 
-pub fn begin_draw(
+pub fn begin_draw(app: &mut App, entity: Entity) -> Result<()> {
+    // the queued pass still uses this frame's lights
+    if is_queued(app, entity) {
+        pump(app);
+    }
+    app.world_mut()
+        .run_system_cached_with(begin_frame, entity)
+        .unwrap()
+}
+
+pub(crate) fn begin_frame(
     In(entity): In<Entity>,
     mut commands: Commands,
     mut state_query: Query<&mut RenderState>,
@@ -825,34 +840,105 @@ pub fn screen_point(
     ))
 }
 
-pub fn flush(app: &mut App, entity: Entity) -> Result<()> {
-    // `set` pixels go up first so the draws queued after them land on top
+/// A graphics whose drawn commands wait for the next update to render.
+#[derive(Component)]
+pub struct Queued;
+
+/// The order queued graphics render in, counting up with every close.
+#[derive(Resource, Default)]
+pub struct QueueOrder(isize);
+
+/// Renders the queued graphics.
+pub fn pump(app: &mut App) {
+    app.update();
+    crate::uses::rendered(app.world_mut());
+    crate::destroy::run_pending(app.world_mut());
+}
+
+/// Renders the queued graphics, if there are any.
+pub fn settle(app: &mut App) {
+    if anything_queued(app.world_mut()) {
+        pump(app);
+    }
+}
+
+pub fn anything_queued(world: &mut World) -> bool {
+    world
+        .query_filtered::<(), With<Queued>>()
+        .iter(world)
+        .next()
+        .is_some()
+}
+
+fn is_queued(app: &App, entity: Entity) -> bool {
+    app.world().entity(entity).contains::<Queued>()
+}
+
+/// Turns the commands drawn so far into this graphics' pass, rendered by the next update.
+pub fn close(app: &mut App, entity: Entity) -> Result<()> {
+    // draws of this graphics recorded elsewhere sample what it holds now
+    crate::uses::close_graphics_users(app, entity)?;
+    if is_queued(app, entity) {
+        pump(app);
+    }
     upload_dirty(app, entity)?;
+    let presents = app.world().entity(entity).contains::<Present>();
+    if !has_commands(app, entity) && !presents {
+        return Ok(());
+    }
     if has_commands(app, entity)
         && let Some(mut graphics) = app.world_mut().get_mut::<Graphics>(entity)
     {
         graphics.pixels = None;
     }
-    graphics_mut!(app, entity).insert(Flush);
     // a mid-frame `background()` leaves the rest of the commands for another pass
     loop {
-        app.update();
-        let pending = graphics_mut!(app, entity)
-            .get::<CommandBuffer>()
-            .is_some_and(|buffer| !buffer.commands.is_empty());
-        if !pending {
-            break;
+        process(app, entity)?;
+        if !has_commands(app, entity) {
+            return Ok(());
         }
+        pump(app);
     }
-    graphics_mut!(app, entity).remove::<Flush>();
-    crate::destroy::run_pending(app.world_mut());
+}
+
+fn process(app: &mut App, entity: Entity) -> Result<()> {
+    let world = app.world_mut();
+    let order = {
+        let mut order = world.resource_mut::<QueueOrder>();
+        order.0 += 1;
+        order.0
+    };
+    let mut graphics = world
+        .get_entity_mut(entity)
+        .map_err(|_| ProcessingError::GraphicsNotFound)?;
+    graphics.insert(Flush);
+    if let Some(mut camera) = graphics.get_mut::<Camera>() {
+        camera.order = order;
+    }
+    world
+        .run_system_cached(crate::render::clear_flush_transients)
+        .unwrap();
+    world
+        .run_system_cached(crate::render::flush_draw_commands)
+        .unwrap();
+    world.entity_mut(entity).remove::<Flush>().insert(Queued);
+    crate::uses::queue(world, entity);
     Ok(())
 }
 
-/// Brings the target up to date with what was drawn so far; no update when nothing is queued
+/// Brings the target up to date with what was drawn so far.
+pub fn flush(app: &mut App, entity: Entity) -> Result<()> {
+    close(app, entity)?;
+    if is_queued(app, entity) {
+        pump(app);
+    }
+    Ok(())
+}
+
+/// Closes the commands drawn so far, if there are any; no update.
 pub fn flush_pending(app: &mut App, entity: Entity) -> Result<()> {
     if has_commands(app, entity) {
-        flush(app, entity)
+        close(app, entity)
     } else {
         upload_dirty(app, entity)
     }
@@ -873,6 +959,10 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
         return Ok(());
     };
     let (size, format) = (graphics.size, graphics.texture_format);
+    // a queue write lands before every pass still queued
+    if is_queued(app, entity) || crate::uses::graphics_read_by_queued(app.world(), entity) {
+        pump(app);
+    }
     let texture = view_target(app, entity)?.main_texture().clone();
     let world = app.world();
     if let Some(data) = world
@@ -1168,13 +1258,17 @@ pub struct Present;
 
 pub fn present(app: &mut App, entity: Entity) -> Result<()> {
     graphics_mut!(app, entity).insert(Present);
-    let result = flush(app, entity);
-    graphics_mut!(app, entity)
-        .remove::<Present>()
-        .get_mut::<Camera>()
-        .ok_or(ProcessingError::GraphicsNotFound)?
-        .output_mode = CameraOutputMode::Skip;
-    result
+    let result = close(app, entity);
+    graphics_mut!(app, entity).remove::<Present>();
+    result?;
+    // a window shows the frame, so everything queued for it renders now
+    if matches!(
+        app.world().get::<RenderTarget>(entity),
+        Some(RenderTarget::Window(_))
+    ) {
+        settle(app);
+    }
+    Ok(())
 }
 
 /// End the current draw
