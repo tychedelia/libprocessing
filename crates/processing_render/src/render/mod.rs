@@ -1308,11 +1308,25 @@ pub fn flush_draw_commands(
                                     false,
                                 )
                             }
-                            _ => material_key.to_material(
-                                &mut res.materials,
-                                sort_bias(batch.draw_index),
-                                state.depth,
-                            ),
+                            _ => {
+                                let depth = state.depth;
+                                let depth_bias = if material_key.is_blended() || depth.sorted() {
+                                    sort_bias(batch.draw_index)
+                                } else {
+                                    0.0
+                                };
+                                let desc = MaterialDesc {
+                                    key: material_key.clone(),
+                                    base_color: None,
+                                    instance_fill: false,
+                                    depth_bias: depth_bias.to_bits(),
+                                    depth,
+                                };
+                                let materials = &mut res.materials;
+                                res.batch_materials.0.get_or_insert_with(desc, || {
+                                    material_key.to_material(materials, depth_bias, depth)
+                                })
+                            }
                         }
                     };
 

@@ -39,21 +39,35 @@ impl MaterialBindings {
         }
     }
 
-    fn contains(&self, entity: Entity) -> bool {
-        self.0.values().flatten().any(|&bound| bound == entity)
-    }
-
     fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.0.values().flatten().copied()
+    }
+}
+
+/// The entities a draw referring to `entity` reads besides `entity` itself.
+fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
+    if let Some(bindings) = world.get::<MaterialBindings>(entity) {
+        bindings.entities().for_each(&mut f);
+    }
+    if let Some(particles) = world.get::<crate::particles::Particles>(entity) {
+        particles.buffers.values().copied().for_each(&mut f);
+        if let Some(connectivity) = particles.connectivity {
+            f(connectivity.index_buffer);
+            f(connectivity.indirect_buffer);
+        }
+        if let Some(lists) = particles.neighbor_lists {
+            f(lists.neighbors);
+            f(lists.count);
+        }
     }
 }
 
 fn refers_to(world: &World, buffer: &CommandBuffer, entity: Entity) -> bool {
     buffer.references.contains_key(&entity)
         || buffer.references.keys().any(|&referenced| {
-            world
-                .get::<MaterialBindings>(referenced)
-                .is_some_and(|bindings| bindings.contains(entity))
+            let mut found = false;
+            read_through(world, referenced, |read| found |= read == entity);
+            found
         })
 }
 
@@ -66,9 +80,7 @@ pub(crate) fn queue(world: &mut World, graphics: Entity) {
     for (&entity, &read) in &buffer.references {
         if read == Read::AtRender {
             reads.push(entity);
-            if let Some(bindings) = world.get::<MaterialBindings>(entity) {
-                reads.extend(bindings.entities());
-            }
+            read_through(world, entity, |read| reads.push(read));
         }
     }
     let drained = buffer.commands.is_empty();

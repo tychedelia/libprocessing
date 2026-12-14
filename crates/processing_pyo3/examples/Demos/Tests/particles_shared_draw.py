@@ -1,11 +1,10 @@
 # One particle system drawn in four graphics in the same frame.
-# Top: as spheres, yellow on the left and cyan on the right.
+# Top: as spheres, white with the default material on the left and cyan on the right.
 # Bottom: as points, in both.
 from processing_py import *
 
 p = None
 particle = None
-yellow = None
 cyan = None
 panels = []
 
@@ -17,7 +16,8 @@ def draw_spheres(g, mat):
     g.camera_look_at(0.0, 0.0, 0.0)
     g.background(30, 10, 10)
     g.ambient_light(1.0, 1.0)
-    g.material(mat)
+    if mat is not None:
+        g.material(mat)
     g.particles(p, particle)
     g.end_draw()
 
@@ -34,18 +34,17 @@ def draw_points(g):
 
 
 def setup():
-    global p, particle, yellow, cyan
+    global p, particle, cyan
     size(600, 600)
     p = create_particles(Geometry.sphere(5.0, 16, 12), attributes=[Attribute.position()])
     particle = Geometry.sphere(0.25, 8, 6)
-    yellow = create_material(albedo=(1.0, 0.8, 0.2, 1.0))
     cyan = create_material(albedo=(0.2, 0.8, 1.0, 1.0))
     for i in range(4):
         panels.append(create_graphics(300, 300))
 
 
 def draw():
-    draw_spheres(panels[0], yellow)
+    draw_spheres(panels[0], None)
     draw_spheres(panels[1], cyan)
     draw_points(panels[2])
     draw_points(panels[3])

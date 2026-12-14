@@ -225,8 +225,14 @@ name = "py_light_moved"
 python = "Demos/Tests/light_moved.py"
 frame = 3
 
-# one particle system drawn in four graphics in a frame: spheres in both top panels (yellow, cyan), points in both bottom panels
+# one particle system drawn in four graphics in a frame: spheres in both top panels (white, cyan), points in both bottom panels
 [[case]]
 name = "py_particles_shared_draw"
 python = "Demos/Tests/particles_shared_draw.py"
+frame = 1
+
+# particle positions written between draws in a frame: a grid of points in each top corner, a grid of spheres in each bottom corner
+[[case]]
+name = "py_particles_write_after_draw"
+python = "Demos/Tests/particles_write_after_draw.py"
 frame = 3

@@ -2995,15 +2995,18 @@ pub(crate) fn compute_dispatch_no_update(
     y: u32,
     z: u32,
 ) -> error::Result<()> {
-    app_mut(|app| match dispatch_inner(app, entity, x, y, z) {
-        Err(
-            error::ProcessingError::PipelineNotReady(_)
-            | error::ProcessingError::ResourceNotReady(_),
-        ) => {
-            crate::graphics::pump(app);
-            dispatch_inner(app, entity, x, y, z)
+    app_mut(|app| {
+        uses::touch_bindings(app, entity)?;
+        match dispatch_inner(app, entity, x, y, z) {
+            Err(
+                error::ProcessingError::PipelineNotReady(_)
+                | error::ProcessingError::ResourceNotReady(_),
+            ) => {
+                crate::graphics::pump(app);
+                dispatch_inner(app, entity, x, y, z)
+            }
+            r => r,
         }
-        r => r,
     })
 }
 
