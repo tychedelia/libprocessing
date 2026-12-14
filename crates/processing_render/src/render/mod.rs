@@ -337,13 +337,6 @@ pub fn flush_draw_commands(
     builtin_attributes: Res<crate::geometry::attribute::BuiltinAttributes>,
     p_fonts: Query<&crate::text::font::Font>,
     text_cx: Res<TextContext>,
-    p_raster_draws: Query<
-        (Entity, &RenderLayers),
-        Or<(
-            With<crate::particles::point_render::ParticleRasterDraw>,
-            With<ParticlesDraw>,
-        )>,
-    >,
     p_lights: Query<(&ProcessingLight, &Transform)>,
     frame: Res<crate::time::ProcessingFrame>,
 ) {
@@ -397,14 +390,6 @@ pub fn flush_draw_commands(
         } else {
             Camera3dDepthLoadOp::Load
         };
-
-        for (raster_entity, raster_layers) in p_raster_draws.iter() {
-            if raster_layers.intersects(render_layers) {
-                res.commands
-                    .entity(raster_entity)
-                    .insert(Visibility::Hidden);
-            }
-        }
 
         let mut draw_commands = std::mem::take(&mut cmd_buffer.commands);
         let mut batch = BatchState::new(
@@ -1262,28 +1247,17 @@ pub fn flush_draw_commands(
                         blend: state.style.blend_state,
                         depth: state.depth,
                     };
-                    match particles_data.raster_draw_entity {
-                        Some(e) => {
-                            res.commands.entity(e).insert((
-                                raster_draw,
-                                render_layers,
-                                Visibility::Visible,
-                            ));
-                        }
-                        None => {
-                            let e = res
-                                .commands
-                                .spawn((
-                                    raster_draw,
-                                    Visibility::Visible,
-                                    Transform::default(),
-                                    NoFrustumCulling,
-                                    render_layers,
-                                ))
-                                .id();
-                            particles_data.raster_draw_entity = Some(e);
-                        }
-                    }
+                    particles_data.raster_draws.draw(
+                        &mut res.commands,
+                        raster_draw.clone(),
+                        &render_layers,
+                        || raster_draw,
+                        |commands| {
+                            commands
+                                .spawn((Transform::default(), NoFrustumCulling))
+                                .id()
+                        },
+                    );
 
                     batch.draw_index += 1;
                 }
@@ -1347,39 +1321,32 @@ pub fn flush_draw_commands(
                     let mesh_handle = geometry_data.handle.clone();
                     let capacity = particles_data.capacity;
                     let render_layers = batch.render_layers.clone();
-                    match particles_data.draw_entity {
-                        Some(e) => {
-                            res.commands.entity(e).insert((
+                    let key = (mesh_handle.id(), material_handle.id());
+                    particles_data.draws.draw(
+                        &mut res.commands,
+                        key,
+                        &render_layers,
+                        || {
+                            (
                                 GpuBatchedMesh3d {
                                     mesh: mesh_handle,
                                     max_capacity: capacity,
                                 },
                                 UntypedMaterial(material_handle),
-                                render_layers,
-                                Visibility::Visible,
-                            ));
-                        }
-                        None => {
-                            let e = res
-                                .commands
+                            )
+                        },
+                        |commands| {
+                            commands
                                 .spawn((
-                                    GpuBatchedMesh3d {
-                                        mesh: mesh_handle,
-                                        max_capacity: capacity,
-                                    },
-                                    UntypedMaterial(material_handle),
                                     Aabb {
                                         center: Vec3A::ZERO,
                                         half_extents: Vec3A::splat(1000.0),
                                     },
                                     ParticlesDraw { particles },
-                                    render_layers,
-                                    Visibility::Visible,
                                 ))
-                                .id();
-                            particles_data.draw_entity = Some(e);
-                        }
-                    }
+                                .id()
+                        },
+                    );
 
                     batch.draw_index += 1;
                 }

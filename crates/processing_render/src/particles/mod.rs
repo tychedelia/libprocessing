@@ -47,6 +47,8 @@ pub use scatter::{
 pub use sort::bitonic_sort_by_key;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::asset::UntypedAssetId;
+use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::pbr::gpu_instance_batch::GpuInstanceBatchPlugin;
 use bevy::platform::collections::HashMap;
@@ -94,8 +96,8 @@ pub struct Particles {
     pub buffers: HashMap<Entity, Entity>,
     /// Must outlive the per-frame draw: `GpuInstanceBatchReservations` queues
     /// mesh batches one frame behind, so respawning per-frame loses the reservation.
-    pub draw_entity: Option<Entity>,
-    pub raster_draw_entity: Option<Entity>,
+    pub draws: DrawSlots<(AssetId<Mesh>, UntypedAssetId)>,
+    pub raster_draws: DrawSlots<point_render::ParticleRasterDraw>,
     pub connectivity: Option<Connectivity>,
     /// Ring-buffer write cursor; wraps at `capacity`.
     pub emit_head: u32,
@@ -129,6 +131,119 @@ pub struct ParticlesDraw {
     pub particles: Entity,
 }
 
+const KEEP_UPDATES: u32 = 60;
+
+struct DrawSlot<K> {
+    entity: Entity,
+    key: K,
+    layers: RenderLayers,
+    used: u32,
+}
+
+/// The entities drawing one particle system, reused across updates.
+pub struct DrawSlots<K> {
+    slots: Vec<DrawSlot<K>>,
+    live: usize,
+    tick: u32,
+}
+
+impl<K> Default for DrawSlots<K> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            live: 0,
+            tick: 0,
+        }
+    }
+}
+
+impl<K: PartialEq> DrawSlots<K> {
+    /// Draws on `layers` this update. Draws with the same key on other layers share an entity.
+    pub fn draw<B: Bundle>(
+        &mut self,
+        commands: &mut Commands,
+        key: K,
+        layers: &RenderLayers,
+        bundle: impl FnOnce() -> B,
+        spawn: impl FnOnce(&mut Commands) -> Entity,
+    ) {
+        if let Some(slot) = self.slots[..self.live]
+            .iter_mut()
+            .find(|slot| slot.key == key && !slot.layers.intersects(layers))
+        {
+            slot.layers = slot.layers.union(layers);
+            commands.entity(slot.entity).insert(slot.layers.clone());
+            return;
+        }
+        if self.live == self.slots.len() {
+            let entity = spawn(commands);
+            self.slots.push(DrawSlot {
+                entity,
+                key,
+                layers: layers.clone(),
+                used: self.tick,
+            });
+        } else {
+            let slot = &mut self.slots[self.live];
+            slot.key = key;
+            slot.layers = layers.clone();
+            slot.used = self.tick;
+        }
+        let slot = &self.slots[self.live];
+        commands
+            .entity(slot.entity)
+            .insert((bundle(), slot.layers.clone(), Visibility::Visible));
+        self.live += 1;
+    }
+}
+
+impl<K> DrawSlots<K> {
+    pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.slots.iter().map(|slot| slot.entity)
+    }
+
+    fn rendered(&mut self, world: &mut World) {
+        for slot in &self.slots[..self.live] {
+            if let Ok(mut entity) = world.get_entity_mut(slot.entity) {
+                entity.insert(Visibility::Hidden);
+            }
+        }
+        self.live = 0;
+        self.tick = self.tick.wrapping_add(1);
+        while self
+            .slots
+            .last()
+            .is_some_and(|slot| self.tick.wrapping_sub(slot.used) > KEEP_UPDATES)
+        {
+            let slot = self.slots.pop().unwrap();
+            if let Ok(entity) = world.get_entity_mut(slot.entity) {
+                entity.despawn();
+            }
+        }
+    }
+}
+
+/// Hides every particle draw once an update has rendered it.
+pub fn rendered(world: &mut World) {
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<Particles>>()
+        .iter(world)
+        .collect();
+    for entity in entities {
+        let Some(mut particles) = world.get_mut::<Particles>(entity) else {
+            continue;
+        };
+        let mut draws = std::mem::take(&mut particles.draws);
+        let mut raster_draws = std::mem::take(&mut particles.raster_draws);
+        draws.rendered(world);
+        raster_draws.rendered(world);
+        if let Some(mut particles) = world.get_mut::<Particles>(entity) {
+            particles.draws = draws;
+            particles.raster_draws = raster_draws;
+        }
+    }
+}
+
 pub fn create(
     In((capacity, attribute_entities)): In<(u32, Vec<Entity>)>,
     mut commands: Commands,
@@ -160,8 +275,8 @@ pub fn create(
         .spawn(Particles {
             capacity,
             buffers,
-            draw_entity: None,
-            raster_draw_entity: None,
+            draws: DrawSlots::default(),
+            raster_draws: DrawSlots::default(),
             connectivity: None,
             emit_head: 0,
             neighbor_lists: None,
@@ -243,8 +358,8 @@ pub fn create_from_geometry(
         .spawn(Particles {
             capacity,
             buffers,
-            draw_entity: None,
-            raster_draw_entity: None,
+            draws: DrawSlots::default(),
+            raster_draws: DrawSlots::default(),
             connectivity,
             emit_head: 0,
             neighbor_lists: None,
@@ -396,11 +511,8 @@ pub fn destroy(
     for &buffer_entity in p.buffers.values() {
         commands.entity(buffer_entity).despawn();
     }
-    if let Some(draw_entity) = p.draw_entity {
-        commands.entity(draw_entity).despawn();
-    }
-    if let Some(raster_draw_entity) = p.raster_draw_entity {
-        commands.entity(raster_draw_entity).despawn();
+    for entity in p.draws.entities().chain(p.raster_draws.entities()) {
+        commands.entity(entity).despawn();
     }
     if let Some(connectivity) = p.connectivity {
         commands.entity(connectivity.index_buffer).despawn();

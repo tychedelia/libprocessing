@@ -908,6 +908,7 @@ pub struct QueueOrder(isize);
 pub fn pump(app: &mut App) {
     app.update();
     crate::uses::rendered(app.world_mut());
+    crate::particles::rendered(app.world_mut());
     crate::destroy::run_pending(app.world_mut());
 }
 
