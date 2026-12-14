@@ -191,7 +191,12 @@ fn sketch() -> error::Result<()> {
     let mut glfw_ctx = GlfwContext::new(800, 600, false)?;
     init(Config::default())?;
     let surface = glfw_ctx.create_surface(800, 600, false)?;
-    let window = graphics_create(surface, 800, 600, TextureFormat::Rgba16Float)?;
+    let window = if std::env::var_os("BENCH_WINDOW").is_some() {
+        graphics_create(surface, 800, 600, TextureFormat::Rgba16Float)?
+    } else {
+        let target = surface_create_offscreen(800, 600, 1.0, TextureFormat::Rgba8UnormSrgb)?;
+        graphics_create(target, 800, 600, TextureFormat::Rgba8UnormSrgb)?
+    };
 
     processing_core::app_mut(|app| {
         app.add_systems(bevy::app::Last, events::count);
@@ -231,6 +236,10 @@ fn sketch() -> error::Result<()> {
         })
         .collect::<error::Result<_>>()?;
 
+    let segments: usize = std::env::var("BENCH_SEGMENTS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
     let light_count: usize = std::env::var("BENCH_LIGHTS")
         .ok()
         .and_then(|n| n.parse().ok())
@@ -297,6 +306,22 @@ fn sketch() -> error::Result<()> {
         for (i, &(graphics, surface)) in layers.iter().enumerate() {
             graphics_begin_draw(graphics)?;
             let shade = (i % 10) as f32 / 10.0;
+            for _ in 1..segments {
+                graphics_record_command(
+                    graphics,
+                    DrawCommand::BackgroundColor(Color::srgb(0.5, shade, 0.25)),
+                )?;
+                graphics_record_command(
+                    graphics,
+                    DrawCommand::Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        w: 40.0,
+                        h: 40.0,
+                        radii: [0.0; 4],
+                    },
+                )?;
+            }
             graphics_record_command(
                 graphics,
                 DrawCommand::BackgroundColor(Color::srgb(shade, 0.25, 0.5)),
@@ -344,6 +369,7 @@ fn sketch() -> error::Result<()> {
             )?;
         }
         graphics_end_draw(window)?;
+        graphics_flush(window)?;
         frame += 1;
         if frame == WARMUP + FRAMES {
             let ms = start.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64;

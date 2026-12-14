@@ -184,7 +184,7 @@ pub fn blit(
     render_queue: Res<RenderQueue>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     view_targets: Query<(
-        &bevy::render::sync_world::MainEntity,
+        &crate::graphics::GraphicsView,
         &bevy::render::view::ViewTarget,
     )>,
     mut cache: ResMut<BlitterCache>,
@@ -202,11 +202,11 @@ pub fn blit(
                 .ok_or(ProcessingError::ImageNotFound)?
                 .texture_view
         }
-        BlitSource::Graphics(entity) => view_targets
-            .iter()
-            .find(|(main, _)| ***main == *entity)
-            .map(|(_, vt)| vt.main_texture_view())
-            .ok_or(ProcessingError::GraphicsNotFound)?,
+        BlitSource::Graphics(entity) => {
+            crate::graphics::find_view_target(view_targets.iter(), *entity)
+                .map(|vt| vt.main_texture_view())
+                .ok_or(ProcessingError::GraphicsNotFound)?
+        }
     };
 
     let device = render_device.wgpu_device();

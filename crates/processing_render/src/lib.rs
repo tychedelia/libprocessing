@@ -64,7 +64,6 @@ use processing_core::app_mut;
 use processing_core::error;
 
 use crate::geometry::{AttributeFormat, AttributeValue};
-use crate::graphics::flush;
 use crate::render::command::DrawCommand;
 
 #[derive(Component)]
@@ -131,7 +130,7 @@ impl Plugin for ProcessingRenderPlugin {
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<uses::QueuedUses>()
             .init_resource::<render::pool::BatchMaterials>()
-            .add_systems(First, activate_cameras)
+            .add_systems(First, (activate_cameras, render::despawn_retired))
             .add_systems(Last, unqueue)
             .add_systems(
                 Update,
@@ -592,10 +591,7 @@ pub fn graphics_end_draw(graphics_entity: Entity) -> error::Result<()> {
 
 /// Apply a filter to a graphics canvas.
 pub fn graphics_apply_filter(graphics_entity: Entity, filter_entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch(app, graphics_entity)?;
-        graphics::apply_filter(app, graphics_entity, filter_entity)
-    })
+    app_mut(|app| graphics::apply_filter(app, graphics_entity, filter_entity))
 }
 
 pub fn filter_create(shader_entity: Entity) -> error::Result<Entity> {
@@ -854,7 +850,7 @@ pub fn graphics_record_command(graphics_entity: Entity, cmd: DrawCommand) -> err
 
 pub fn graphics_mode_3d(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::mode_3d, graphics_entity)
             .unwrap()
@@ -863,7 +859,7 @@ pub fn graphics_mode_3d(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn graphics_mode_2d(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::mode_2d, graphics_entity)
             .unwrap()
@@ -979,7 +975,7 @@ pub fn graphics_perspective(
     near_clip_plane: Vec4,
 ) -> error::Result<()> {
     app_mut(|app| {
-        flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         let canvas_aspect = app
             .world_mut()
             .run_system_cached_with(graphics::view_defaults, graphics_entity)
@@ -1051,7 +1047,7 @@ pub fn graphics_frustum(
     far: f32,
 ) -> error::Result<()> {
     app_mut(|app| {
-        flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(
                 graphics::frustum,
@@ -1082,7 +1078,7 @@ pub fn graphics_ortho(
     far: f32,
 ) -> error::Result<()> {
     app_mut(|app| {
-        flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(
                 graphics::ortho,
@@ -1124,7 +1120,7 @@ pub fn graphics_bloom(
     threshold: f32,
 ) -> error::Result<()> {
     app_mut(|app| {
-        graphics::flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::bloom, (graphics_entity, intensity, threshold))
             .unwrap()
@@ -1133,7 +1129,7 @@ pub fn graphics_bloom(
 
 pub fn graphics_no_bloom(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        graphics::flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::no_bloom, graphics_entity)
             .unwrap()
@@ -1145,7 +1141,7 @@ pub fn graphics_tonemapping(
     tonemapping: bevy::core_pipeline::tonemapping::Tonemapping,
 ) -> error::Result<()> {
     app_mut(|app| {
-        graphics::flush(app, graphics_entity)?;
+        graphics::close(app, graphics_entity)?;
         app.world_mut()
             .run_system_cached_with(graphics::set_tonemapping, (graphics_entity, tonemapping))
             .unwrap()
@@ -1253,7 +1249,7 @@ pub fn transform_look_at(entity: Entity, target: Vec3) -> error::Result<()> {
 pub fn graphics_camera(entity: Entity, eye: Vec3, center: Vec3, up: Vec3) -> error::Result<()> {
     app_mut(|app| {
         // draws queued so far keep the view they were issued under
-        flush(app, entity)?;
+        graphics::close(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::camera, (entity, eye, center, up))
             .unwrap()
@@ -2954,6 +2950,12 @@ pub fn shader_set(
             )
             .unwrap()?;
         if handled {
+            app.world_mut()
+                .entity_mut(entity)
+                .entry::<uses::MaterialBindings>()
+                .or_default()
+                .into_mut()
+                .bind(&name, &value);
             return Ok(());
         }
         app.world_mut()
@@ -2972,8 +2974,17 @@ pub fn compute_set(
 
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
-        graphics::pump(app);
-        dispatch_inner(app, entity, x, y, z)
+        uses::touch_bindings(app, entity)?;
+        match dispatch_inner(app, entity, x, y, z) {
+            Err(
+                error::ProcessingError::PipelineNotReady(_)
+                | error::ProcessingError::ResourceNotReady(_),
+            ) => {
+                graphics::pump(app);
+                dispatch_inner(app, entity, x, y, z)
+            }
+            result => result,
+        }
     })
 }
 

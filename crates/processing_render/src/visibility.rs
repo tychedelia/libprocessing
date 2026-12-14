@@ -37,6 +37,13 @@ impl Plugin for LayerVisibilityPlugin {
                 )
             })
             .expect("bevy's visibility system is registered in PostUpdate");
+        // GPU clustering gives every view every light, whatever its render layers
+        if let Some(mut settings) = app
+            .world_mut()
+            .get_resource_mut::<bevy::light::cluster::GlobalClusterSettings>()
+        {
+            settings.gpu_clustering = None;
+        }
     }
 }
 

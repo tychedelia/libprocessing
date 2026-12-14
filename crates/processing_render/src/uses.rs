@@ -78,6 +78,15 @@ pub(crate) fn queue(world: &mut World, graphics: Entity) {
     }
 }
 
+/// Adds what a queued shader pass of `shader` samples at render to the queued uses.
+pub(crate) fn queue_bindings(world: &mut World, shader: Entity) {
+    let reads: Vec<Entity> = world
+        .get::<MaterialBindings>(shader)
+        .map(|bindings| bindings.entities().collect())
+        .unwrap_or_default();
+    world.resource_mut::<QueuedUses>().0.extend(reads);
+}
+
 /// Every queued pass has rendered.
 pub(crate) fn rendered(world: &mut World) {
     world.resource_mut::<QueuedUses>().0.clear();
@@ -151,7 +160,42 @@ pub fn touch(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Call before moving `entity`: a graphics' view is read when its pass renders, anything else's
+/// Call before a GPU pass outside the frame writes or reads what `shader` binds: draws issued so far
+/// keep the bound resources as they are now, and a bound canvas holds everything queued for it.
+pub fn touch_bindings(app: &mut App, shader: Entity) -> Result<()> {
+    let world = app.world();
+    let mut bound: Vec<Entity> = world
+        .get::<MaterialBindings>(shader)
+        .map(|bindings| bindings.entities().collect())
+        .unwrap_or_default();
+    if let Some(compute) = world.get::<crate::compute::Compute>(shader) {
+        bound.extend(compute.mesh_bindings.values().map(|binding| match binding {
+            crate::compute::MeshBindingRef::Attribute { geom, .. }
+            | crate::compute::MeshBindingRef::Index { geom } => *geom,
+        }));
+    }
+    for &entity in &bound {
+        close_users(app, entity, None)?;
+    }
+    let mut canvases = app.world_mut().query::<(
+        &crate::graphics::GraphicsSurface,
+        Has<crate::graphics::Queued>,
+    )>();
+    let world = app.world();
+    let queued = world.resource::<QueuedUses>();
+    let stale = bound.iter().any(|&entity| {
+        queued.contains(entity)
+            || canvases
+                .iter(world)
+                .any(|(surface, canvas_queued)| canvas_queued && surface.0 == entity)
+    });
+    if stale {
+        crate::graphics::pump(app);
+    }
+    Ok(())
+}
+
+/// Call before moving `entity`: a graphics' view is read when its pass closes, anything else's
 /// when draws of it are.
 pub fn touch_transform(app: &mut App, entity: Entity) -> Result<()> {
     if app
@@ -159,7 +203,7 @@ pub fn touch_transform(app: &mut App, entity: Entity) -> Result<()> {
         .get::<crate::graphics::Graphics>(entity)
         .is_some()
     {
-        crate::graphics::flush(app, entity)
+        crate::graphics::close(app, entity)
     } else {
         touch(app, entity)
     }

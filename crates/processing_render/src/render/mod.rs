@@ -17,7 +17,7 @@ use bevy::{
     },
     ecs::{query::Has, system::SystemParam},
     math::{Affine2, Affine3A, Vec3A},
-    mesh::{MeshTag, PrimitiveTopology, VertexAttributeValues},
+    mesh::{PrimitiveTopology, VertexAttributeValues},
     pbr::gpu_instance_batch::GpuBatchedMesh3d,
     pbr::wireframe::{WireframeMaterial, WireframeTopology},
     prelude::*,
@@ -108,6 +108,10 @@ struct BatchState {
     draw_index: u32,
     render_layers: RenderLayers,
     graphics_entity: Entity,
+    /// the segment camera the draws render in, which owns them
+    segment: Entity,
+    /// the segment's batch meshes, taken for the flush
+    batch_pool: pool::BatchPool,
 }
 
 /// Camera-facing strokes that share a blend mode and stroke perspective.
@@ -120,7 +124,12 @@ struct LineBatch {
 }
 
 impl BatchState {
-    fn new(graphics_entity: Entity, render_layers: RenderLayers, forward: Vec3) -> Self {
+    fn new(
+        graphics_entity: Entity,
+        segment: Entity,
+        render_layers: RenderLayers,
+        forward: Vec3,
+    ) -> Self {
         Self {
             current_mesh: None,
             lines: None,
@@ -131,6 +140,8 @@ impl BatchState {
             draw_index: 0,
             render_layers,
             graphics_entity,
+            segment,
+            batch_pool: pool::BatchPool::default(),
         }
     }
 }
@@ -297,17 +308,24 @@ pub fn flush_draw_commands(
             Entity,
             &mut CommandBuffer,
             &mut RenderState,
+            Has<crate::graphics::Present>,
+            Option<&RenderTarget>,
+            &crate::color::ColorMode,
+            &Transform,
+            &crate::graphics::FlushInto,
+        ),
+        With<Flush>,
+    >,
+    mut segments: Query<
+        (
             &RenderLayers,
             &mut Camera,
             &mut Camera3d,
             &mut crate::image::BackgroundBlit,
-            Has<crate::graphics::Present>,
-            Option<&RenderTarget>,
             &mut DrawPool,
-            &crate::color::ColorMode,
-            &Transform,
+            &mut pool::BatchPool,
         ),
-        With<Flush>,
+        With<crate::graphics::SegmentOf>,
     >,
     mut caches: Local<DrawCaches>,
     p_windows: Query<&Window>,
@@ -339,17 +357,25 @@ pub fn flush_draw_commands(
         graphics_entity,
         mut cmd_buffer,
         mut state,
-        render_layers,
-        mut camera,
-        mut camera_3d,
-        mut background_blit,
         presents,
         target,
-        mut pool,
         color_mode,
         view,
+        crate::graphics::FlushInto(segment),
     ) in graphics.iter_mut()
     {
+        let segment = *segment;
+        let Ok((
+            render_layers,
+            mut camera,
+            mut camera_3d,
+            mut background_blit,
+            mut pool,
+            mut batch_pool,
+        )) = segments.get_mut(segment)
+        else {
+            continue;
+        };
         pool.begin(&mut res.commands, render_layers);
         let mut draws = MeshDraws {
             pool: &mut pool,
@@ -383,9 +409,12 @@ pub fn flush_draw_commands(
         let mut draw_commands = std::mem::take(&mut cmd_buffer.commands);
         let mut batch = BatchState::new(
             graphics_entity,
+            segment,
             render_layers.clone(),
             view.forward().as_vec3(),
         );
+        batch.batch_pool = std::mem::take(&mut *batch_pool);
+        batch.batch_pool.begin();
         let mut pending = draw_commands.drain(..);
         let mut drained = true;
 
@@ -1677,10 +1706,12 @@ pub fn flush_draw_commands(
         flush_batch(&mut res, &mut batch, &p_material_handles);
         flush_lines(&mut res, &mut batch);
         draws.pool.end(&mut res.commands);
+        batch.batch_pool.end(&mut res.commands);
+        *batch_pool = std::mem::take(&mut batch.batch_pool);
 
         let ambient = LinearRgba::from_vec3(state.ambient);
         res.commands
-            .entity(graphics_entity)
+            .entity(segment)
             .insert(crate::light::ambient(ambient, 1.0));
 
         // a pass cut short by a mid-frame `background()` is wiped by the next one, so it
@@ -1698,26 +1729,80 @@ pub fn flush_draw_commands(
     res.batch_materials.0.end_flush(frame.0);
 }
 
-pub fn activate_cameras(mut cameras: Query<(&mut Camera, Has<Queued>)>) {
-    for (mut camera, queued) in cameras.iter_mut() {
-        camera.is_active = queued;
+/// A graphics' passes render through its segment cameras, never its own.
+pub fn activate_cameras(
+    mut cameras: Query<(&mut Camera, Has<Queued>, Has<crate::graphics::Graphics>)>,
+) {
+    for (mut camera, queued, graphics) in cameras.iter_mut() {
+        camera.is_active = queued && !graphics;
     }
 }
 
 /// Every queued pass renders in this update.
 pub fn unqueue(mut commands: Commands, queued: Query<Entity, With<Queued>>) {
     for entity in &queued {
-        commands.entity(entity).remove::<Queued>();
+        commands.entity(entity).remove::<(
+            Queued,
+            crate::graphics::QueuedSegments,
+            crate::graphics::QueuedFilters,
+        )>();
     }
 }
 
+/// The draws a segment rendered last time it was used make way for the pass closing into it.
 pub fn clear_flush_transients(
     mut commands: Commands,
-    surfaces: Query<&FlushTransients, With<Flush>>,
+    closing: Query<&crate::graphics::FlushInto, With<Flush>>,
+    transients: Query<&FlushTransients>,
 ) {
-    for transients in surfaces.iter() {
+    for transients in transients
+        .iter_many(closing.iter().map(|into| into.0))
+        .flatten()
+    {
         for &entity in transients.0.iter() {
             commands.entity(entity).despawn();
+        }
+    }
+}
+
+/// A draw transient a queued pass still uses, despawned once that pass has rendered.
+#[derive(Component)]
+pub struct Retired;
+
+/// A new draw of a graphics starts without the transients of its queued draw, which keep them
+/// until they render.
+pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
+    let transients: Vec<Entity> = world
+        .get::<DrawTransients>(graphics)
+        .map(|transients| transients.0.clone())
+        .unwrap_or_default();
+    for entity in transients {
+        world
+            .entity_mut(entity)
+            .remove::<DrawTransient>()
+            .insert(Retired);
+    }
+}
+
+pub fn despawn_retired(mut commands: Commands, retired: Query<Entity, With<Retired>>) {
+    for entity in &retired {
+        commands.entity(entity).despawn();
+    }
+}
+
+/// Lights last for the rest of a graphics' draw, so a new segment sees those of earlier ones.
+pub fn share_draw_transients(world: &mut World, graphics: Entity, segment: Entity) {
+    let Some(segment_layers) = world.get::<RenderLayers>(segment).cloned() else {
+        return;
+    };
+    let transients: Vec<Entity> = world
+        .get::<DrawTransients>(graphics)
+        .map(|transients| transients.0.clone())
+        .unwrap_or_default();
+    for entity in transients {
+        let mut transient = world.entity_mut(entity);
+        if let Some(mut layers) = transient.get_mut::<RenderLayers>() {
+            *layers = layers.union(&segment_layers);
         }
     }
 }
@@ -1732,8 +1817,6 @@ fn spawn_mesh(
     let Some(key) = &batch.material_key else {
         return;
     };
-
-    let mesh_handle = res.meshes.add(mesh);
 
     // the matrix is baked into the vertices
     let transform = Transform::from_xyz(0.0, 0.0, z_offset);
@@ -1767,17 +1850,18 @@ fn spawn_mesh(
         }
     };
 
-    let mut entity = res.commands.spawn((
-        Mesh3d(mesh_handle),
-        UntypedMaterial(material_handle),
-        FlushTransient(batch.graphics_entity),
+    // the vertices carry the fill
+    let tag = takes_fill.then_some(WHITE_FILL);
+    batch.batch_pool.draw(
+        &mut res.commands,
+        &mut res.meshes,
+        batch.segment,
+        &batch.render_layers,
+        mesh,
+        material_handle,
+        tag,
         transform,
-        batch.render_layers.clone(),
-    ));
-    if takes_fill {
-        // the vertices carry the fill
-        entity.insert(MeshTag::new(WHITE_FILL));
-    }
+    );
 }
 
 fn needs_batch(batch: &BatchState, state: &RenderState, material_key: &MaterialKey) -> bool {
@@ -2208,7 +2292,7 @@ fn flush_lines(res: &mut RenderResources, batch: &mut BatchState) {
             Mesh3d(res.meshes.add(mesh)),
             MeshMaterial3d(material),
             transform,
-            FlushTransient(batch.graphics_entity),
+            FlushTransient(batch.segment),
             batch.render_layers.clone(),
             bevy::light::NotShadowCaster,
             // the bounds of the endpoints leave out the stroke's width
@@ -2524,7 +2608,7 @@ fn draw_mesh3d(
 
     draws.pool.draw(
         &mut res.commands,
-        batch.graphics_entity,
+        batch.segment,
         PooledDraw {
             mesh,
             material,

@@ -165,6 +165,108 @@ impl DrawPool {
     }
 }
 
+/// The batched immediate-mode meshes of one segment, kept from flush to flush: a slot keeps its
+/// entity and its mesh asset, and a flush only rewrites what the batch changed.
+#[derive(Component, Default)]
+pub struct BatchPool {
+    slots: Vec<BatchSlot>,
+    live: usize,
+    prev_live: usize,
+}
+
+struct BatchSlot {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    material: UntypedAssetId,
+    tag: Option<u32>,
+    visible: bool,
+}
+
+impl BatchPool {
+    pub fn begin(&mut self) {
+        self.prev_live = self.live;
+        self.live = 0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        owner: Entity,
+        layers: &RenderLayers,
+        mesh: Mesh,
+        material: UntypedHandle,
+        tag: Option<u32>,
+        transform: Transform,
+    ) {
+        let index = self.live;
+        self.live += 1;
+        let Some(slot) = self.slots.get_mut(index) else {
+            let handle = meshes.add(mesh);
+            let mut entity = commands.spawn((
+                Mesh3d(handle.clone()),
+                UntypedMaterial(material.clone()),
+                PooledDrawOf(owner),
+                transform,
+                Visibility::Inherited,
+                layers.clone(),
+            ));
+            if let Some(tag) = tag {
+                entity.insert(MeshTag::new(tag));
+            }
+            self.slots.push(BatchSlot {
+                entity: entity.id(),
+                mesh: handle,
+                material: material.id(),
+                tag,
+                visible: true,
+            });
+            return;
+        };
+
+        if meshes.insert(slot.mesh.id(), mesh).is_err() {
+            return;
+        }
+        let mut entity = commands.entity(slot.entity);
+        entity.insert(transform);
+        if slot.material != material.id() {
+            slot.material = material.id();
+            entity.insert(UntypedMaterial(material));
+        }
+        if slot.tag != tag {
+            slot.tag = tag;
+            match tag {
+                Some(tag) => entity.insert(MeshTag::new(tag)),
+                None => entity.remove::<MeshTag>(),
+            };
+        }
+        if !slot.visible {
+            slot.visible = true;
+            entity.insert(Visibility::Inherited);
+        }
+    }
+
+    /// Ends a flush: hides the slots it did not reach and frees those past the slack.
+    pub fn end(&mut self, commands: &mut Commands) {
+        let keep = self.live * 2 + POOL_SLACK;
+        if self.slots.len() > keep {
+            for slot in self.slots.drain(keep..) {
+                commands.entity(slot.entity).despawn();
+            }
+        }
+        let hide_to = self.prev_live.min(self.slots.len());
+        if self.live < hide_to {
+            for slot in &mut self.slots[self.live..hide_to] {
+                if slot.visible {
+                    slot.visible = false;
+                    commands.entity(slot.entity).insert(Visibility::Hidden);
+                }
+            }
+        }
+    }
+}
+
 /// How many frames a cached asset survives without being asked for.
 const KEEP_FRAMES: u64 = 8;
 

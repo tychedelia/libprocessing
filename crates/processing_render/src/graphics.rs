@@ -5,23 +5,25 @@
 //! configured to render to a specific surface (either a window or an offscreen image).
 use bevy::{
     camera::{
-        CameraMainTexture, CameraMainTextureUsages, CameraProjection, ClearColorConfig, Hdr,
-        ImageRenderTarget, MainTexture, MsaaWriteback, Projection, RenderTarget,
-        visibility::RenderLayers,
+        CameraMainTexture, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
+        ClearColorConfig, Hdr, ImageRenderTarget, MainTexture, MsaaWriteback, Projection,
+        RenderTarget, visibility::RenderLayers,
     },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     ecs::query::QueryEntityError,
+    light::cluster::ClusterConfig,
     math::{Mat4, Vec3A, Vec4},
+    post_process::bloom::Bloom,
     prelude::*,
     render::{
         RenderApp,
+        extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_resource::{
             CommandEncoderDescriptor, Extent3d, MapMode, Origin3d, PollType, TexelCopyBufferInfo,
             TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureFormat, TextureUsages,
         },
         renderer::{RenderDevice, RenderQueue},
-        sync_world::MainEntity,
-        view::ViewTarget,
+        view::{Msaa, ViewTarget},
     },
     window::WindowRef,
 };
@@ -45,6 +47,7 @@ pub struct GraphicsPlugin;
 impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderLayersManager>()
+            .add_plugins(ExtractComponentPlugin::<GraphicsView>::default())
             .add_systems(First, crate::image::clear_background_blits)
             .add_systems(
                 PostUpdate,
@@ -72,16 +75,64 @@ pub struct Graphics {
 #[derive(Component, Clone, Copy)]
 pub struct GraphicsSurface(pub Entity);
 
+/// The graphics a segment camera renders for, and the segment's place among the graphics'
+/// segments.
+#[derive(Component, Clone, Copy, ExtractComponent)]
+#[extract_app(RenderApp)]
+pub struct GraphicsView {
+    pub graphics: Entity,
+    pub index: usize,
+}
+
+/// The render-world view of a graphics. Its segments share one main texture, so any of them
+/// will do; the first renders in every update that renders the graphics.
+pub fn find_view_target<'a>(
+    views: impl Iterator<Item = (&'a GraphicsView, &'a ViewTarget)>,
+    entity: Entity,
+) -> Option<&'a ViewTarget> {
+    views
+        .filter(|(view, _)| view.graphics == entity)
+        .min_by_key(|(view, _)| view.index)
+        .map(|(_, target)| target)
+}
+
 pub fn view_target(app: &mut App, entity: Entity) -> Result<&ViewTarget> {
     let rw = app.sub_app_mut(RenderApp).world_mut();
-    let mut query = rw.query::<(&MainEntity, &ViewTarget)>();
-    for (main_entity, vt) in query.iter(rw) {
-        if **main_entity == entity {
-            return Ok(vt);
-        }
-    }
-    Err(ProcessingError::GraphicsNotFound)
+    let mut query = rw.query::<(&GraphicsView, &ViewTarget)>();
+    find_view_target(query.iter(rw), entity).ok_or(ProcessingError::GraphicsNotFound)
 }
+
+/// A camera that renders one closed pass of a graphics' commands, so that a graphics closed
+/// several times renders every pass in one update.
+#[derive(Component)]
+#[relationship(relationship_target = Segments)]
+pub struct SegmentOf(pub Entity);
+
+/// A graphics' segment cameras, reused from update to update.
+#[derive(Component, Default)]
+#[relationship_target(relationship = SegmentOf, linked_spawn)]
+pub struct Segments(Vec<Entity>);
+
+/// How many of a graphics' segments are queued for the next update.
+#[derive(Component)]
+pub struct QueuedSegments(usize);
+
+/// A camera that runs one filter over its graphics' canvas, ordered among the graphics' segments.
+#[derive(Component)]
+#[relationship(relationship_target = FilterSegments)]
+pub struct FilterSegmentOf(pub Entity);
+
+#[derive(Component, Default)]
+#[relationship_target(relationship = FilterSegmentOf, linked_spawn)]
+pub struct FilterSegments(Vec<Entity>);
+
+/// How many of a graphics' filter segments are queued for the next update.
+#[derive(Component)]
+pub struct QueuedFilters(usize);
+
+/// The segment the closing pass of a graphics draws into.
+#[derive(Component)]
+pub struct FlushInto(pub Entity);
 
 macro_rules! graphics_mut {
     ($app:expr, $entity:expr) => {
@@ -352,10 +403,8 @@ pub fn create(
         render_layer,
         CommandBuffer::new(),
         RenderState::default(),
-        crate::image::BackgroundBlit::default(),
         (
             crate::color::ColorMode::default(),
-            crate::render::pool::DrawPool::default(),
             GraphicsSurface(surface_entity),
         ),
         SurfaceSize(width, height),
@@ -444,7 +493,7 @@ pub fn sync_to_surface(
 fn cluster_view_range(
     mut cameras: Query<
         (&Projection, &mut bevy::light::cluster::ClusterConfig),
-        (Changed<Projection>, With<Graphics>),
+        (Changed<Projection>, Or<(With<Graphics>, With<SegmentOf>)>),
     >,
 ) {
     use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
@@ -766,21 +815,28 @@ pub fn destroy(
     In(entity): In<Entity>,
     mut commands: Commands,
     mut layer_manager: ResMut<RenderLayersManager>,
-    graphics_query: Query<&RenderLayers>,
+    graphics_query: Query<(&RenderLayers, Option<&Segments>)>,
+    segment_layers: Query<&RenderLayers, With<SegmentOf>>,
 ) -> Result<()> {
-    let Ok(render_layers) = graphics_query.get(entity) else {
+    let Ok((render_layers, segments)) = graphics_query.get(entity) else {
         return Err(ProcessingError::GraphicsNotFound);
     };
 
     layer_manager.free(render_layers.clone());
+    for layers in segment_layers
+        .iter_many(segments.into_iter().flat_map(|s| s.0.iter()))
+        .flatten()
+    {
+        layer_manager.free(layers.clone());
+    }
     commands.entity(entity).despawn();
     Ok(())
 }
 
 pub fn begin_draw(app: &mut App, entity: Entity) -> Result<()> {
-    // the queued pass still uses this frame's lights
+    // the queued passes still use this frame's lights
     if is_queued(app, entity) {
-        pump(app);
+        crate::render::retire_draw_transients(app.world_mut(), entity);
     }
     app.world_mut()
         .run_system_cached_with(begin_frame, entity)
@@ -878,9 +934,6 @@ fn is_queued(app: &App, entity: Entity) -> bool {
 pub fn close(app: &mut App, entity: Entity) -> Result<()> {
     // draws of this graphics recorded elsewhere sample what it holds now
     crate::uses::close_graphics_users(app, entity)?;
-    if is_queued(app, entity) {
-        pump(app);
-    }
     upload_dirty(app, entity)?;
     let presents = app.world().entity(entity).contains::<Present>();
     if !has_commands(app, entity) && !presents {
@@ -897,33 +950,178 @@ pub fn close(app: &mut App, entity: Entity) -> Result<()> {
         if !has_commands(app, entity) {
             return Ok(());
         }
-        pump(app);
     }
 }
 
+/// Passes a graphics can queue before an update renders them.
+const MAX_QUEUED_SEGMENTS: usize = 64;
+
+fn queued_segments(world: &World, entity: Entity) -> Result<usize> {
+    Ok(world
+        .get_entity(entity)
+        .map_err(|_| ProcessingError::GraphicsNotFound)?
+        .get::<QueuedSegments>()
+        .map_or(0, |queued| queued.0))
+}
+
+/// Draw and filter passes a graphics has queued.
+fn queued_passes(world: &World, entity: Entity) -> Result<usize> {
+    let filters = world
+        .get::<QueuedFilters>(entity)
+        .map_or(0, |queued| queued.0);
+    Ok(queued_segments(world, entity)? + filters)
+}
+
 fn process(app: &mut App, entity: Entity) -> Result<()> {
+    if queued_passes(app.world(), entity)? >= MAX_QUEUED_SEGMENTS {
+        pump(app);
+    }
     let world = app.world_mut();
+    let index = queued_segments(world, entity)?;
+    let segment = segment(world, entity, index);
+    sync_segment(world, entity, segment);
+    if index > 0 {
+        crate::render::share_draw_transients(world, entity, segment);
+    }
     let order = {
         let mut order = world.resource_mut::<QueueOrder>();
         order.0 += 1;
         order.0
     };
-    let mut graphics = world
-        .get_entity_mut(entity)
-        .map_err(|_| ProcessingError::GraphicsNotFound)?;
-    graphics.insert(Flush);
-    if let Some(mut camera) = graphics.get_mut::<Camera>() {
+    if let Some(mut camera) = world.get_mut::<Camera>(segment) {
         camera.order = order;
     }
+    world
+        .entity_mut(entity)
+        .insert((Flush, FlushInto(segment), QueuedSegments(index + 1)));
     world
         .run_system_cached(crate::render::clear_flush_transients)
         .unwrap();
     world
         .run_system_cached(crate::render::flush_draw_commands)
         .unwrap();
-    world.entity_mut(entity).remove::<Flush>().insert(Queued);
+    world
+        .entity_mut(entity)
+        .remove::<(Flush, FlushInto)>()
+        .insert(Queued);
+    world.entity_mut(segment).insert(Queued);
     crate::uses::queue(world, entity);
     Ok(())
+}
+
+/// Queues `filter` to run over `graphics` after its passes queued so far.
+pub(crate) fn queue_filter(
+    app: &mut App,
+    graphics: Entity,
+    filter: crate::render::filter::QueuedFilter,
+) -> Result<()> {
+    if queued_passes(app.world(), graphics)? >= MAX_QUEUED_SEGMENTS {
+        pump(app);
+    }
+    let world = app.world_mut();
+    let index = world
+        .get::<QueuedFilters>(graphics)
+        .map_or(0, |queued| queued.0);
+    let camera = match world
+        .get::<FilterSegments>(graphics)
+        .and_then(|cameras| cameras.0.get(index))
+    {
+        Some(&camera) => camera,
+        None => {
+            let main_texture = world.get::<CameraMainTexture>(graphics).map(|t| t.0);
+            let mut camera = world.spawn((
+                FilterSegmentOf(graphics),
+                Camera {
+                    clear_color: ClearColorConfig::None,
+                    output_mode: CameraOutputMode::Skip,
+                    ..default()
+                },
+                bevy::render::camera::CameraRenderGraph::new(crate::render::filter::FilterGraph),
+                RenderLayers::none(),
+                Msaa::Off,
+            ));
+            if let Some(main_texture) = main_texture {
+                camera.insert(CameraMainTexture(main_texture));
+            }
+            camera.id()
+        }
+    };
+    fn copy<C: Component + Clone>(world: &mut World, from: Entity, to: Entity) {
+        match world.get::<C>(from).cloned() {
+            Some(component) => {
+                world.entity_mut(to).insert(component);
+            }
+            None => {
+                world.entity_mut(to).remove::<C>();
+            }
+        }
+    }
+    copy::<RenderTarget>(world, graphics, camera);
+    copy::<Hdr>(world, graphics, camera);
+    copy::<CameraMainTextureUsages>(world, graphics, camera);
+    let order = {
+        let mut order = world.resource_mut::<QueueOrder>();
+        order.0 += 1;
+        order.0
+    };
+    if let Some(mut camera) = world.get_mut::<Camera>(camera) {
+        camera.order = order;
+    }
+    world.entity_mut(camera).insert((filter, Queued));
+    world
+        .entity_mut(graphics)
+        .insert((Queued, QueuedFilters(index + 1)));
+    Ok(())
+}
+
+/// The graphics' `index`th segment camera, made on first use.
+fn segment(world: &mut World, graphics: Entity, index: usize) -> Entity {
+    if let Some(&segment) = world
+        .get::<Segments>(graphics)
+        .and_then(|segments| segments.0.get(index))
+    {
+        return segment;
+    }
+    let layers = world.resource_mut::<RenderLayersManager>().allocate();
+    let main_texture = world.get::<CameraMainTexture>(graphics).map(|t| t.0);
+    let mut segment = world.spawn((
+        SegmentOf(graphics),
+        GraphicsView { graphics, index },
+        layers,
+        crate::render::pool::DrawPool::default(),
+        crate::render::pool::BatchPool::default(),
+        crate::image::BackgroundBlit::default(),
+    ));
+    if let Some(main_texture) = main_texture {
+        segment.insert(CameraMainTexture(main_texture));
+    }
+    segment.id()
+}
+
+/// Gives a segment the view and camera settings the graphics has now.
+fn sync_segment(world: &mut World, graphics: Entity, segment: Entity) {
+    fn copy<C: Component + Clone>(world: &mut World, from: Entity, to: Entity) {
+        match world.get::<C>(from).cloned() {
+            Some(component) => {
+                world.entity_mut(to).insert(component);
+            }
+            None => {
+                world.entity_mut(to).remove::<C>();
+            }
+        }
+    }
+    copy::<Camera3d>(world, graphics, segment);
+    copy::<Camera>(world, graphics, segment);
+    copy::<RenderTarget>(world, graphics, segment);
+    copy::<Projection>(world, graphics, segment);
+    copy::<Transform>(world, graphics, segment);
+    copy::<Tonemapping>(world, graphics, segment);
+    copy::<DebandDither>(world, graphics, segment);
+    copy::<CameraMainTextureUsages>(world, graphics, segment);
+    copy::<Msaa>(world, graphics, segment);
+    copy::<ClusterConfig>(world, graphics, segment);
+    copy::<Hdr>(world, graphics, segment);
+    copy::<Bloom>(world, graphics, segment);
 }
 
 /// Brings the target up to date with what was drawn so far.
@@ -1303,6 +1501,7 @@ pub fn warmup(app: &mut App, entity: Entity) -> Result<()> {
             )
             .unwrap()?;
         present(app, entity)?;
+        settle(app);
     }
     Ok(())
 }
