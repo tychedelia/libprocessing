@@ -1,8 +1,4 @@
-"""Depth from earlier in the frame still applies after other Graphics are drawn.
-
-The red box is in front of the blue one. Between the two, the canvas is read back and an
-offscreen Graphics is drawn several times; the red box only shows if depth survived that.
-"""
+"""Depth survives a readback and offscreen draws: the red box stays in front of the blue one."""
 from processing_py import *
 
 g = None

@@ -198,8 +198,7 @@ enum OpenWrite {
     },
 }
 
-/// CPU writes queued as copies that later writes to the same target can still join, by the camera
-/// and position they hold.
+/// Open CPU writes by target, with the camera and work index holding them.
 #[derive(Resource, Default)]
 struct OpenWrites(EntityHashMap<(Entity, usize, OpenWrite)>);
 
@@ -215,8 +214,7 @@ fn joinable(world: &World, entity: Entity) -> bool {
             .is_some_and(|queued| queued.0.len() == index + 1)
 }
 
-/// Call before the CPU copy of `entity` changes: an open write that the change can't join is staged
-/// from the copy as it is now.
+/// Call before the CPU copy of `entity` changes; stages an open write the change can't join.
 pub fn seal(app: &mut App, entity: Entity) {
     let world = app.world_mut();
     if joinable(world, entity) {
@@ -240,8 +238,7 @@ fn open_write(world: &mut World, entity: Entity, write: OpenWrite) {
         .insert(entity, (camera, index, write));
 }
 
-/// Writes `data` into the buffer `entity` at `offset` after everything queued so far. `mirrored`
-/// when the buffer's CPU copy holds `data`, written after `seal`.
+/// Writes `data` at `offset` of buffer `entity` after queued work; `mirrored` if the CPU copy holds it.
 pub fn queue_buffer_write(
     app: &mut App,
     entity: Entity,
@@ -291,8 +288,7 @@ pub fn queue_buffer_write(
     open_write(world, entity, write);
 }
 
-/// Writes `rect` of the image `entity`'s CPU copy, written after `seal`, to its texture after
-/// everything queued so far.
+/// Writes `rect` of image `entity`'s CPU copy to its texture after everything queued so far.
 pub fn queue_image_write(
     app: &mut App,
     entity: Entity,
@@ -387,7 +383,7 @@ fn staged(world: &World, write: OpenWrite) -> processing_core::error::Result<Com
     })
 }
 
-/// Stages every open write, before an update renders them.
+/// Stages every open write.
 pub(crate) fn stage_open_writes(world: &mut World) {
     let open: Vec<(Entity, Entity, usize)> = world
         .resource::<OpenWrites>()

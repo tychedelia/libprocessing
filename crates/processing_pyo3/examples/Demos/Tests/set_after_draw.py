@@ -1,8 +1,4 @@
-"""Pixels and buffer elements set one at a time between two draws in a frame.
-
-Top: red, then red with a blue diagonal band, then that with a green opposite band.
-Bottom: the left grid of points is flat, the right one has every other column raised.
-"""
+"""Pixels and buffer elements set between draws: red, blue band, green band; flat grid, raised columns."""
 from processing_py import *
 
 N = 8

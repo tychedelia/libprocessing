@@ -201,55 +201,55 @@ name = "py_first_frame"
 python = "Demos/Tests/first_frame.py"
 frame = 1
 
-# the main canvas sits out several updates each frame and must keep its contents
+# an uncleared canvas keeps its contents across updates it sits out
 [[case]]
 name = "py_idle_canvas"
 python = "Demos/Tests/idle_canvas.py"
 frame = 25
 
-# depth drawn before the canvas sits out several updates still occludes what comes after
+# depth survives updates the canvas sits out
 [[case]]
 name = "py_idle_depth"
 python = "Demos/Tests/idle_depth.py"
 frame = 5
 
-# an image, a graphics and a material changed between two draws in a frame: each pair shows red then blue
+# each pair shows red then blue
 [[case]]
 name = "py_edit_after_draw"
 python = "Demos/Tests/edit_after_draw.py"
 frame = 3
 
-# a light used, moved and used again adds a light at each place: left sphere lit on the right, right sphere on both sides
+# left sphere lit on the right, right sphere on both sides
 [[case]]
 name = "py_light_moved"
 python = "Demos/Tests/light_moved.py"
 frame = 3
 
-# one particle system drawn in four graphics in a frame: spheres in both top panels (white, cyan), points in both bottom panels
+# spheres on top (white, cyan), points below
 [[case]]
 name = "py_particles_shared_draw"
 python = "Demos/Tests/particles_shared_draw.py"
 frame = 1
 
-# particle positions written between draws in a frame: a grid of points in each top corner, a grid of spheres in each bottom corner
+# points in the top corners, spheres in the bottom ones
 [[case]]
 name = "py_particles_write_after_draw"
 python = "Demos/Tests/particles_write_after_draw.py"
 frame = 3
 
-# kernels that move particles between draws in a frame: a grid of spheres in each top corner, a grid of points in each bottom corner
+# spheres in the top corners, points in the bottom ones
 [[case]]
 name = "py_particles_kernel_after_draw"
 python = "Demos/Tests/particles_kernel_after_draw.py"
 frame = 3
 
-# pixels and buffer elements set one at a time between draws in a frame: red, then a blue band, then a green band too; flat points then every other column raised
+# red, blue band, green band; flat grid, then raised columns
 [[case]]
 name = "py_set_after_draw"
 python = "Demos/Tests/set_after_draw.py"
 frame = 3
 
-# a material changed between draws in a frame: every row red, green, blue (several properties at once, through an added blend mode, a custom shader material)
+# every row red, green, blue
 [[case]]
 name = "py_material_edits_after_draw"
 python = "Demos/Tests/material_edits_after_draw.py"

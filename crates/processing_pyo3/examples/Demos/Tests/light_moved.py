@@ -1,8 +1,4 @@
-"""A light used, moved and used again adds a light at each place it was used.
-
-The left sphere is drawn after the first use only and is lit on its right. The right sphere is
-drawn after both and is lit from both sides, like two point lights in Processing.
-"""
+"""A light used, moved and used again: left sphere lit on its right, right sphere from both sides."""
 from processing_py import *
 
 lamp = None

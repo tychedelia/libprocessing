@@ -1120,8 +1120,7 @@ pub fn flush_uploads(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Call before a CPU write to `entity`: true if queued work uses it, so the write has to go to the
-/// GPU after that work through `queue_cpu_writes`.
+/// Call before a CPU write to `entity`; true means it must go through `queue_cpu_writes`.
 pub fn before_cpu_write(app: &mut App, entity: Entity) -> Result<bool> {
     if !crate::uses::queued_use(app, entity)? {
         return Ok(false);

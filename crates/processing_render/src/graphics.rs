@@ -71,12 +71,11 @@ pub struct Graphics {
     dirty: Option<URect>,
 }
 
-/// The surface a graphics renders into, which draws of the graphics as an image refer to.
+/// The surface that draws of this graphics as an image refer to.
 #[derive(Component, Clone, Copy)]
 pub struct GraphicsSurface(pub Entity);
 
-/// The graphics a segment camera renders for, and the segment's place among the graphics'
-/// segments.
+/// The graphics a segment camera renders for, and the segment's index.
 #[derive(Component, Clone, Copy, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct GraphicsView {
@@ -84,8 +83,7 @@ pub struct GraphicsView {
     pub index: usize,
 }
 
-/// The render-world view of a graphics. Its segments share one main texture, so any of them
-/// will do; the first renders in every update that renders the graphics.
+/// Segments share one main texture, and the first renders whenever the graphics does.
 pub fn find_view_target<'a>(
     views: impl Iterator<Item = (&'a GraphicsView, &'a ViewTarget)>,
     entity: Entity,
@@ -102,8 +100,7 @@ pub fn view_target(app: &mut App, entity: Entity) -> Result<&ViewTarget> {
     find_view_target(query.iter(rw), entity).ok_or(ProcessingError::GraphicsNotFound)
 }
 
-/// A camera that renders one closed pass of a graphics' commands, so that a graphics closed
-/// several times renders every pass in one update.
+/// A camera rendering one closed pass of a graphics' commands.
 #[derive(Component)]
 #[relationship(relationship_target = Segments)]
 pub struct SegmentOf(pub Entity);
@@ -1479,7 +1476,7 @@ pub fn present(app: &mut App, entity: Entity) -> Result<()> {
     let result = close(app, entity);
     graphics_mut!(app, entity).remove::<Present>();
     result?;
-    // a window shows the frame, so everything queued for it renders now
+    // a window presents the frame, so its queued passes render now
     if matches!(
         app.world().get::<RenderTarget>(entity),
         Some(RenderTarget::Window(_))

@@ -223,8 +223,7 @@ impl<K> DrawSlots<K> {
     }
 }
 
-/// Instanced draws pack their particles before any camera runs, so compute work queued to write
-/// them has to render first.
+/// Instanced draws pack before any camera runs, so queued compute writing them renders first.
 pub fn settle_instances(app: &mut App, particles: Entity) {
     let world = app.world();
     let Some(p) = world.get::<Particles>(particles) else {

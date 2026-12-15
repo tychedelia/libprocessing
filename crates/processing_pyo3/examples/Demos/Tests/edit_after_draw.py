@@ -1,8 +1,4 @@
-"""A draw shows what it drew at the time it was drawn.
-
-Each row draws something, changes it, and draws it again in the same frame: the left square
-must keep the old red and the right square show the new blue.
-"""
+"""Each row draws, changes and redraws something: the left square stays red, the right is blue."""
 from processing_py import *
 
 img = None

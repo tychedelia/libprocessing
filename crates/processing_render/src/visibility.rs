@@ -13,8 +13,7 @@ use bevy::{
     utils::Parallel,
 };
 
-/// Replaces Bevy's per-view scan of every entity: entities are bucketed by render layer once,
-/// and each view tests only the buckets of its own layers.
+/// Visibility bucketed by render layer, so each view tests only the entities on its layers.
 pub struct LayerVisibilityPlugin;
 
 impl Plugin for LayerVisibilityPlugin {

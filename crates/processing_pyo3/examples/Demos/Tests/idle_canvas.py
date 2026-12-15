@@ -1,8 +1,4 @@
-"""A canvas that is never cleared keeps its contents while other Graphics are drawn.
-
-Each frame draws an offscreen Graphics several times before the main canvas, so the trail
-of circles is only complete if the canvas survives the updates it sits out.
-"""
+"""An uncleared canvas keeps its trail while an offscreen Graphics draws several times a frame."""
 from processing_py import *
 
 g = None

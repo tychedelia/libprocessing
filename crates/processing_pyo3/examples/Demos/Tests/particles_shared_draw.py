@@ -1,6 +1,4 @@
-# One particle system drawn in four graphics in the same frame.
-# Top: as spheres, white with the default material on the left and cyan on the right.
-# Bottom: as points, in both.
+"""One particle system in four graphics: spheres on top (white, cyan), points below."""
 from processing_py import *
 
 p = None

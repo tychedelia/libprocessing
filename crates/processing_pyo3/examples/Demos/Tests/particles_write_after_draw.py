@@ -1,5 +1,4 @@
-# Particle positions written between two draws in a frame: each draw keeps the positions it was
-# given. Points in the top left and top right, spheres in the bottom left and bottom right.
+"""Positions written between draws: points in the top corners, spheres in the bottom ones."""
 from processing_py import *
 
 N = 8

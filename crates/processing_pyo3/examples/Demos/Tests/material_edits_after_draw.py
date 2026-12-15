@@ -1,8 +1,4 @@
-"""A material changed between draws in a frame: each draw keeps the material it was drawn with.
-
-Every row is red, green, blue from left to right: a material changed several properties at a
-time, the same through an added blend mode, and a custom shader material.
-"""
+"""A material changed between draws in a frame: every row is red, green, blue."""
 from processing_py import *
 
 pbr = None

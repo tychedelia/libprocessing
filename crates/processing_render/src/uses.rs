@@ -62,8 +62,7 @@ fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
     }
 }
 
-/// What the style `graphics` carries into its next commands reads at render, though no command
-/// names it.
+/// What the style `graphics` carries reads at render, though no command names it.
 pub(crate) fn state_reads(world: &World, graphics: Entity, mut f: impl FnMut(Entity)) {
     let Some(state) = world.get::<crate::render::RenderState>(graphics) else {
         return;
@@ -95,8 +94,7 @@ fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: En
     found
 }
 
-/// Adds what `graphics`' closed commands read at render to the queued uses, with what the style
-/// they started from `carried`.
+/// Adds what `graphics`' closed commands and their starting style `carried` read to the queued uses.
 pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>) {
     let Some(buffer) = world.get::<CommandBuffer>(graphics) else {
         return;
@@ -149,8 +147,7 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
             .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
 }
 
-/// Closes the recorded commands of every graphics but `except` that refer to `entity`, so they
-/// keep what `entity` is now.
+/// Closes the recorded commands of every graphics but `except` that refer to `entity`.
 pub fn close_users(app: &mut App, entity: Entity, except: Option<Entity>) -> Result<()> {
     let mut buffers = app.world_mut().query::<(Entity, &CommandBuffer)>();
     let world = app.world();
@@ -261,8 +258,7 @@ pub fn kernel_placement(app: &mut App, shader: Entity) -> Result<KernelPlacement
     })
 }
 
-/// Call before moving `entity`: a graphics' view is read when its pass closes, anything else's
-/// when draws of it are.
+/// Call before moving `entity`; a graphics' view is read at close, anything else's at draw.
 pub fn touch_transform(app: &mut App, entity: Entity) -> Result<()> {
     if app
         .world()

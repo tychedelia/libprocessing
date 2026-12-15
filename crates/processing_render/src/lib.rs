@@ -3048,7 +3048,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 error::ProcessingError::PipelineNotReady(_)
                 | error::ProcessingError::ResourceNotReady(_),
             ) => {
-                // everything queued renders on the way, so the kernel no longer has to wait
+                // the pump renders the queued work, so the kernel runs directly
                 graphics::pump(app);
                 queued = false;
                 ready(app)?;

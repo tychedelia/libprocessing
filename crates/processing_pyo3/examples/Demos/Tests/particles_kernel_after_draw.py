@@ -1,5 +1,4 @@
-# Kernels that move particles between draws in a frame: each draw shows the positions it was given.
-# Points in the bottom left and bottom right, spheres in the top left and top right.
+"""Kernels move particles between draws: spheres in the top corners, points in the bottom ones."""
 from processing_py import *
 
 N = 8

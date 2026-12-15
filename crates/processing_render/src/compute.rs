@@ -394,7 +394,6 @@ impl KernelParams<'_> {
             if !ready {
                 return Err(ProcessingError::ResourceNotReady(name.to_string()));
             }
-            // wgpu treats an incomplete bind group as fatal
             if matches!(param.category(), ParameterCategory::Storage { .. })
                 && shader.buffer_handle(name).is_none()
                 && !kernel.mesh_bindings.iter().any(|(n, _)| n == name)
@@ -413,7 +412,6 @@ impl KernelParams<'_> {
         Ok(())
     }
 
-    /// Records `kernel` into `encoder`.
     pub fn encode(
         &self,
         kernel: &KernelDispatch,

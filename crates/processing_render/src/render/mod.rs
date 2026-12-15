@@ -1732,7 +1732,7 @@ pub fn unqueue(mut commands: Commands, queued: Query<Entity, With<Queued>>) {
     }
 }
 
-/// The draws a segment rendered last time it was used make way for the pass closing into it.
+/// Despawns what a segment drew last time before a pass closes into it.
 pub fn clear_flush_transients(
     mut commands: Commands,
     closing: Query<&crate::graphics::FlushInto, With<Flush>>,
@@ -1752,8 +1752,7 @@ pub fn clear_flush_transients(
 #[derive(Component)]
 pub struct Retired;
 
-/// A new draw of a graphics starts without the transients of its queued draw, which keep them
-/// until they render.
+/// A new draw starts without its queued draw's transients, which live until they render.
 pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
     let transients: Vec<Entity> = world
         .get::<DrawTransients>(graphics)

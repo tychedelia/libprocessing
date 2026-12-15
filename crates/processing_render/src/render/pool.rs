@@ -165,8 +165,7 @@ impl DrawPool {
     }
 }
 
-/// The batched immediate-mode meshes of one segment, kept from flush to flush: a slot keeps its
-/// entity and its mesh asset, and a flush only rewrites what the batch changed.
+/// The batched immediate-mode meshes of one segment, rewritten in place from flush to flush.
 #[derive(Component, Default)]
 pub struct BatchPool {
     slots: Vec<BatchSlot>,

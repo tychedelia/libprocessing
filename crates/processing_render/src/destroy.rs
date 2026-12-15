@@ -1,5 +1,3 @@
-//! Deferred destroy: a destroy waits until no recorded or queued draw refers to the entity.
-
 use bevy::prelude::*;
 use processing_core::error::Result;
 
