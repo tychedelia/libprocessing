@@ -290,3 +290,15 @@ frame = 3
 name = "py_background_image_mid_frame"
 python = "Demos/Tests/background_image_mid_frame.py"
 frame = 3
+
+# three points on top, three below
+[[case]]
+name = "py_buffer_writes_around_kernel"
+python = "Demos/Tests/buffer_writes_around_kernel.py"
+frame = 3
+
+# magenta
+[[case]]
+name = "py_graphics_filter_after_end"
+python = "Demos/Tests/graphics_filter_after_end.py"
+frame = 3

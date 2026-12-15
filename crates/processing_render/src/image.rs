@@ -46,7 +46,9 @@ impl Plugin for ImagePlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 bevy::core_pipeline::Core3d,
-                blit_background.before(bevy::core_pipeline::Core3dSystems::Prepass),
+                blit_background
+                    .before(bevy::core_pipeline::Core3dSystems::Prepass)
+                    .before(bevy::post_process::msaa_writeback::msaa_writeback),
             );
         }
     }
@@ -1160,6 +1162,9 @@ pub fn queue_cpu_writes(app: &mut App, entity: Entity) -> Result<()> {
 
 /// Reads GPU-written pixels back into the CPU copy, so CPU reads and writes see them
 pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
+    if crate::uses::queued_write(app, entity)? {
+        crate::graphics::pump(app);
+    }
     let world = app.world();
     let p_image = world
         .get::<Image>(entity)
@@ -1168,10 +1173,7 @@ pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
         .resource::<Assets<bevy::image::Image>>()
         .get(&p_image.handle)
         .is_some_and(|image| image.data.is_some());
-    let current = has_cpu && p_image.coherence != Coherence::GpuAhead;
-    if crate::uses::queued_write(app, entity)? {
-        crate::graphics::pump(app);
-    } else if current {
+    if has_cpu && p_image.coherence != Coherence::GpuAhead {
         return Ok(());
     }
     let texture = gpu_texture(app, entity)?;

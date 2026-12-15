@@ -941,10 +941,25 @@ fn is_queued(app: &App, entity: Entity) -> bool {
     app.world().entity(entity).contains::<Queued>()
 }
 
+/// A graphics closing its users before its own pass, which a user drawing it back must not reopen.
+#[derive(Component)]
+struct Closing;
+
 /// Turns the commands drawn so far into this graphics' pass, rendered by the next update.
 pub fn close(app: &mut App, entity: Entity) -> Result<()> {
+    if app
+        .world()
+        .get_entity(entity)
+        .map_err(|_| ProcessingError::GraphicsNotFound)?
+        .contains::<Closing>()
+    {
+        return Ok(());
+    }
+    app.world_mut().entity_mut(entity).insert(Closing);
     // draws of this graphics recorded elsewhere sample what it holds now
-    crate::uses::close_graphics_users(app, entity)?;
+    let users = crate::uses::close_graphics_users(app, entity);
+    app.world_mut().entity_mut(entity).remove::<Closing>();
+    users?;
     upload_dirty(app, entity)?;
     let presents = app.world().entity(entity).contains::<Present>();
     if !has_commands(app, entity) && !presents {
@@ -1030,6 +1045,10 @@ pub struct Unpublished;
 
 /// Queues an empty pass of `graphics` that brings its output up to its texture.
 fn publish(app: &mut App, graphics: Entity) -> Result<()> {
+    // a graphics in the middle of a draw has nothing finished to show yet
+    if has_commands(app, graphics) {
+        return Ok(());
+    }
     app.world_mut().entity_mut(graphics).remove::<Unpublished>();
     upload_dirty(app, graphics)?;
     app.world_mut().entity_mut(graphics).remove::<Unpublished>();
@@ -1119,7 +1138,7 @@ pub(crate) fn queue_filter(
     world.entity_mut(camera).insert((filter, Queued));
     world
         .entity_mut(graphics)
-        .insert((Queued, QueuedFilters(index + 1)));
+        .insert((Queued, QueuedFilters(index + 1), Unpublished));
     Ok(())
 }
 

@@ -40,14 +40,18 @@ fn writable(world: &World, entity: Entity) -> bool {
             .is_some_and(|image| image.bound_rw)
 }
 
-/// Closes recorded draws using `entity` and says whether queued work may write it.
-pub fn queued_write(app: &mut App, entity: Entity) -> Result<bool> {
-    let used = queued_use(app, entity)?;
-    let world = app.world();
-    Ok(world
+/// Whether queued work may write `entity`.
+pub(crate) fn written_by_queued(world: &World, entity: Entity) -> bool {
+    world
         .resource::<crate::compute_camera::PendingCompute>()
         .contains(entity)
-        || (used && writable(world, entity)))
+        || (world.resource::<QueuedUses>().contains(entity) && writable(world, entity))
+}
+
+/// Closes recorded draws using `entity` and says whether queued work may write it.
+pub fn queued_write(app: &mut App, entity: Entity) -> Result<bool> {
+    queued_use(app, entity)?;
+    Ok(written_by_queued(app.world(), entity))
 }
 
 /// The entities a material reads besides its own asset, by uniform name.

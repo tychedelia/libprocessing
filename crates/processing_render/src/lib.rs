@@ -2848,15 +2848,8 @@ pub fn buffer_write_element(entity: Entity, offset: u64, data: Vec<u8>) -> error
 }
 
 fn ensure_buffer_synced(app: &mut App, entity: Entity) -> error::Result<()> {
-    let synced = app
-        .world()
-        .get::<compute::Buffer>(entity)
-        .ok_or(error::ProcessingError::BufferNotFound)?
-        .synced;
     if uses::queued_write(app, entity)? {
         graphics::pump(app);
-    } else if synced {
-        return Ok(());
     }
     let (handle, readback_buffer, size, synced) = {
         let buf = app
@@ -2942,11 +2935,15 @@ fn buffer_write_range(
                 .get(&handle)
                 .is_some();
             if on_gpu && offset.is_multiple_of(4) && data.len().is_multiple_of(4) {
-                let synced = app
-                    .world()
-                    .get::<compute::Buffer>(entity)
-                    .ok_or(error::ProcessingError::BufferNotFound)?
-                    .synced;
+                let gpu_writes = uses::written_by_queued(app.world(), entity);
+                let mut buffer = app
+                    .world_mut()
+                    .get_mut::<compute::Buffer>(entity)
+                    .ok_or(error::ProcessingError::BufferNotFound)?;
+                if gpu_writes {
+                    buffer.synced = false;
+                }
+                let synced = buffer.synced;
                 compute_camera::seal(app, entity);
                 if synced {
                     app.world_mut()
