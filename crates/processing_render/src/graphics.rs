@@ -963,31 +963,59 @@ pub(crate) fn begin_frame(
     Ok(())
 }
 
-pub fn get_matrix(In(entity): In<Entity>, states: Query<&RenderState>) -> Result<Mat4> {
-    let state = states
-        .get(entity)
-        .map_err(|_| ProcessingError::GraphicsNotFound)?;
-    Ok(Mat4::from(state.transform.current()))
+/// The model matrix after the commands recorded so far, without closing them.
+pub fn current_matrix(world: &mut World, entity: Entity) -> Result<bevy::math::Affine3A> {
+    let (start, mut transform) = match world
+        .get_mut::<CommandBuffer>(entity)
+        .and_then(|mut buffer| buffer.recorded_transform.take())
+    {
+        Some(recorded) => recorded,
+        None => (
+            0,
+            world
+                .get::<RenderState>(entity)
+                .ok_or(ProcessingError::GraphicsNotFound)?
+                .transform
+                .clone(),
+        ),
+    };
+    let Some(mut buffer) = world.get_mut::<CommandBuffer>(entity) else {
+        return Ok(transform.current());
+    };
+    for cmd in buffer.commands.iter().skip(start) {
+        transform.apply_command(cmd);
+    }
+    let end = buffer.commands.len();
+    let current = transform.current();
+    // an empty buffer's matrix is the render state's, which a new frame resets
+    if end > 0 {
+        buffer.recorded_transform = Some((end, transform));
+    }
+    Ok(current)
 }
 
-pub fn model_point(
-    In((entity, point)): In<(Entity, Vec3)>,
-    states: Query<&RenderState>,
-) -> Result<Vec3> {
-    let state = states
-        .get(entity)
-        .map_err(|_| ProcessingError::GraphicsNotFound)?;
-    Ok(state.transform.transform_point(point))
+pub fn get_matrix(world: &mut World, entity: Entity) -> Result<Mat4> {
+    Ok(Mat4::from(current_matrix(world, entity)?))
 }
 
-pub fn screen_point(
-    In((entity, point)): In<(Entity, Vec3)>,
-    query: Query<(&RenderState, &Projection, &Transform, &SurfaceSize)>,
-) -> Result<Vec3> {
-    let (state, projection, camera_transform, size) = query
-        .get(entity)
-        .map_err(|_| ProcessingError::GraphicsNotFound)?;
-    let world = state.transform.transform_point(point);
+pub fn model_point(world: &mut World, entity: Entity, point: Vec3) -> Result<Vec3> {
+    Ok(current_matrix(world, entity)?.transform_point3(point))
+}
+
+pub fn screen_point(world: &mut World, entity: Entity, point: Vec3) -> Result<Vec3> {
+    let world_point = model_point(world, entity, point)?;
+    let (projection, camera_transform, size) = world
+        .get_entity(entity)
+        .ok()
+        .and_then(|e| {
+            Some((
+                e.get::<Projection>()?,
+                e.get::<Transform>()?,
+                e.get::<SurfaceSize>()?,
+            ))
+        })
+        .ok_or(ProcessingError::GraphicsNotFound)?;
+    let world = world_point;
     let clip_from_view = projection.get_clip_from_view();
     let view_from_world = camera_transform.to_matrix().inverse();
     let clip = clip_from_view * view_from_world * world.extend(1.0);

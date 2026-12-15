@@ -1280,32 +1280,17 @@ pub fn graphics_camera(entity: Entity, eye: Vec3, center: Vec3, up: Vec3) -> err
 
 /// The current model matrix, after the draws so far.
 pub fn graphics_get_matrix(entity: Entity) -> error::Result<Mat4> {
-    app_mut(|app| {
-        graphics::close(app, entity)?;
-        app.world_mut()
-            .run_system_cached_with(graphics::get_matrix, entity)
-            .unwrap()
-    })
+    app_mut(|app| graphics::get_matrix(app.world_mut(), entity))
 }
 
 /// Map a point from the current model space to world space (modelX/Y/Z).
 pub fn graphics_model_point(entity: Entity, point: Vec3) -> error::Result<Vec3> {
-    app_mut(|app| {
-        graphics::close(app, entity)?;
-        app.world_mut()
-            .run_system_cached_with(graphics::model_point, (entity, point))
-            .unwrap()
-    })
+    app_mut(|app| graphics::model_point(app.world_mut(), entity, point))
 }
 
 /// Map a point from the current model space to screen space (screenX/Y/Z).
 pub fn graphics_screen_point(entity: Entity, point: Vec3) -> error::Result<Vec3> {
-    app_mut(|app| {
-        graphics::close(app, entity)?;
-        app.world_mut()
-            .run_system_cached_with(graphics::screen_point, (entity, point))
-            .unwrap()
-    })
+    app_mut(|app| graphics::screen_point(app.world_mut(), entity, point))
 }
 
 pub fn transform_reset(entity: Entity) -> error::Result<()> {

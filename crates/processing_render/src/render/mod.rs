@@ -1127,24 +1127,19 @@ pub fn flush_draw_commands(
                     camera_3d.depth_load_op = Camera3dDepthLoadOp::Clear(0.0);
                     background_blit.0 = Some(p_image.handle.clone());
                 }
-                DrawCommand::PushMatrix => state.transform.push(),
-                DrawCommand::PopMatrix => state.transform.pop(),
-                DrawCommand::ResetMatrix => state.transform.reset(),
-                DrawCommand::ApplyMatrix(m) => state.transform.apply(m),
+                DrawCommand::PushMatrix
+                | DrawCommand::PopMatrix
+                | DrawCommand::ResetMatrix
+                | DrawCommand::ApplyMatrix(_)
+                | DrawCommand::Translate(_)
+                | DrawCommand::Rotate { .. }
+                | DrawCommand::Scale(_)
+                | DrawCommand::ShearX { .. }
+                | DrawCommand::ShearY { .. } => {
+                    state.transform.apply_command(&cmd);
+                }
                 DrawCommand::PushStyle => state.style.push(),
                 DrawCommand::PopStyle => state.style.pop(),
-                DrawCommand::Translate(v) => state.transform.apply(Affine3A::from_translation(v)),
-                DrawCommand::Rotate { angle, axis } => {
-                    // a zero axis has no rotation
-                    if let Some(axis) = axis.try_normalize() {
-                        state
-                            .transform
-                            .apply(Affine3A::from_axis_angle(axis, angle));
-                    }
-                }
-                DrawCommand::Scale(v) => state.transform.apply(Affine3A::from_scale(v)),
-                DrawCommand::ShearX { angle } => state.transform.apply(transform::shear_x(angle)),
-                DrawCommand::ShearY { angle } => state.transform.apply(transform::shear_y(angle)),
                 DrawCommand::Geometry(entity) => {
                     let Some((geometry, node_transform)) = p_geometries.get(entity).ok() else {
                         warn!("Could not find Geometry for entity {:?}", entity);
