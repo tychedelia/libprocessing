@@ -32,7 +32,20 @@ pub struct ComputePlugin;
 
 impl Plugin for ComputePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Last, invalidate_written);
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app
+                .init_resource::<UpdateUploads>()
+                .add_systems(
+                    bevy::render::ExtractSchedule,
+                    (crate::image::upload_pending, extract_uploads, uploaded).chain(),
+                )
+                .add_systems(
+                    bevy::render::Render,
+                    write_uploads
+                        .in_set(bevy::render::RenderSystems::PrepareResources)
+                        .after(bevy::render::RenderSystems::PrepareAssets),
+                );
+        }
     }
 }
 
@@ -131,16 +144,16 @@ pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
 
 /// The CPU writes an update sends to the GPU before its passes run.
 #[derive(Resource, Default)]
-pub(crate) struct UpdateUploads(Vec<PendingWrite>);
+struct UpdateUploads(Vec<PendingWrite>);
 
-pub(crate) fn extract_uploads(
+fn extract_uploads(
     mut main_world: ResMut<bevy::render::MainWorld>,
     mut uploads: ResMut<UpdateUploads>,
 ) {
     uploads.0 = take_pending(&mut main_world, None);
 }
 
-pub(crate) fn write_uploads(
+fn write_uploads(
     mut uploads: ResMut<UpdateUploads>,
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     render_queue: Res<RenderQueue>,
@@ -309,13 +322,12 @@ pub fn read_buffer_gpu(
     Ok(bytes)
 }
 
-/// Marks the CPU copies of what the update's queued work wrote as stale.
-pub fn invalidate_written(world: &mut World) {
-    let written: Vec<crate::access::Id> = world
-        .resource::<crate::access::QueuedAccess>()
-        .gpu_writes()
-        .collect();
-    invalidate(world, &written);
+/// With the update's CPU writes on their way, what its queued work writes is newer on the GPU.
+fn uploaded(mut main_world: ResMut<bevy::render::MainWorld>) {
+    let written: Vec<crate::access::Id> = main_world
+        .resource_mut::<crate::access::QueuedAccess>()
+        .take_gpu_writes();
+    invalidate(&mut main_world, &written);
 }
 
 /// Marks the CPU copies of the buffers and images in `written` as stale.

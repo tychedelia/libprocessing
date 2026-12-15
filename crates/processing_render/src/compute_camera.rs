@@ -8,7 +8,7 @@ use bevy::{
     math::URect,
     prelude::*,
     render::{
-        ExtractSchedule, Render, RenderApp, RenderSystems,
+        RenderApp,
         camera::CameraRenderGraph,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
@@ -37,15 +37,7 @@ impl Plugin for ComputeCameraPlugin {
             .add_systems(Last, (stage_open_writes, rendered).chain());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
-                .init_resource::<crate::compute::UpdateUploads>()
                 .add_schedule(Schedule::new(ComputeGraph))
-                .add_systems(ExtractSchedule, crate::compute::extract_uploads)
-                .add_systems(
-                    Render,
-                    crate::compute::write_uploads
-                        .in_set(RenderSystems::PrepareResources)
-                        .after(RenderSystems::PrepareAssets),
-                )
                 .add_systems(ComputeGraph, run_compute);
         }
     }

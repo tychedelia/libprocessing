@@ -327,14 +327,11 @@ impl QueuedAccess {
         self.writes.extend(access.writes.iter().copied());
     }
 
-    pub fn clear(&mut self) {
+    /// Clears what an update rendered, returning what its work computed on the GPU.
+    pub fn take_gpu_writes(&mut self) -> Vec<Id> {
         self.reads.clear();
         self.writes.clear();
-        self.gpu_writes.clear();
-    }
-
-    pub fn gpu_writes(&self) -> impl Iterator<Item = Id> + '_ {
-        self.gpu_writes.iter().copied()
+        self.gpu_writes.drain().collect()
     }
 
     fn uses(&self, id: &Id) -> bool {

@@ -165,11 +165,6 @@ pub(crate) fn queue_bindings(world: &mut World, shader: Entity, graphics: Entity
         .record(&access);
 }
 
-/// Every queued pass has rendered.
-pub(crate) fn rendered(world: &mut World) {
-    world.resource_mut::<crate::access::QueuedAccess>().clear();
-}
-
 /// Every graphics' recorded commands, kept across calls.
 #[derive(Resource)]
 pub(crate) struct CommandBuffers(QueryState<(Entity, &'static CommandBuffer)>);

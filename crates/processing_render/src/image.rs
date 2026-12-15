@@ -12,7 +12,7 @@ use bevy::{
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
-        ExtractSchedule, MainWorld, RenderApp,
+        MainWorld, RenderApp,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
         render_resource::{
@@ -38,7 +38,6 @@ impl Plugin for ImagePlugin {
         app.add_systems(PreUpdate, finish_requests);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.init_resource::<BlitterCache>();
-            render_app.add_systems(ExtractSchedule, upload_pending);
         }
     }
 
@@ -1030,7 +1029,7 @@ pub(crate) fn write_rect(
 }
 
 /// Uploads every pending CPU write once per frame, before anything renders
-fn upload_pending(
+pub(crate) fn upload_pending(
     mut main_world: ResMut<MainWorld>,
     mut state: Local<Option<QueryState<(Entity, &'static Image)>>>,
     queue: Res<RenderQueue>,

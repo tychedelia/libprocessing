@@ -147,12 +147,7 @@ impl Plugin for ProcessingRenderPlugin {
             )
             .add_systems(
                 Last,
-                (
-                    unqueue,
-                    uses::rendered,
-                    particles::rendered,
-                    render::retired_rendering,
-                ),
+                (unqueue, particles::rendered, render::retired_rendering),
             )
             .add_systems(
                 Update,
