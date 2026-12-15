@@ -963,14 +963,24 @@ impl CommandBuffer {
         Self::default()
     }
 
-    pub fn push(&mut self, cmd: DrawCommand) {
-        cmd.references(|entity, read| {
-            let entry = self.references.entry(entity).or_insert(read);
-            if read == Read::AtRender {
-                *entry = Read::AtRender;
+    /// Records `cmd`; true if the commands now refer to something they didn't, or their carried
+    /// style starts to count.
+    pub fn push(&mut self, cmd: DrawCommand) -> bool {
+        let mut changed = self.commands.is_empty();
+        cmd.references(|entity, read| match self.references.get_mut(&entity) {
+            Some(entry) => {
+                if read == Read::AtRender && *entry != Read::AtRender {
+                    *entry = Read::AtRender;
+                    changed = true;
+                }
+            }
+            None => {
+                self.references.insert(entity, read);
+                changed = true;
             }
         });
         self.commands.push(cmd);
+        changed
     }
 
     pub fn clear(&mut self) {

@@ -72,7 +72,19 @@ pub struct Graphics {
 
 /// The surface that draws of this graphics as an image refer to.
 #[derive(Component, Clone, Copy)]
+#[relationship(relationship_target = SurfaceOwner)]
 pub struct GraphicsSurface(pub Entity);
+
+/// The graphics rendering into this surface.
+#[derive(Component)]
+#[relationship_target(relationship = GraphicsSurface)]
+pub struct SurfaceOwner(Entity);
+
+impl SurfaceOwner {
+    pub fn graphics(&self) -> Entity {
+        self.0
+    }
+}
 
 /// The graphics a segment camera renders for, and the segment's index.
 #[derive(Component, Clone, Copy, ExtractComponent)]
@@ -913,6 +925,7 @@ impl QueueOrder {
 
 /// Renders the queued graphics.
 pub fn pump(app: &mut App) {
+    crate::uses::dependencies_changed(app.world_mut());
     crate::compute_camera::stage_open_writes(app.world_mut());
     app.update();
     crate::uses::rendered(app.world_mut());
@@ -1037,6 +1050,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         .insert(Queued);
     world.entity_mut(segment).insert(Queued);
     crate::uses::queue(world, entity, carried, presents);
+    crate::uses::dependencies_changed(world);
     Ok(())
 }
 
@@ -1062,15 +1076,21 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
 
 /// Publishes the graphics other than `reader` whose output `reads` includes.
 pub(crate) fn publish_read(app: &mut App, reader: Option<Entity>, reads: &[Entity]) -> Result<()> {
-    let behind: Vec<Entity> = app
-        .world_mut()
-        .query_filtered::<(Entity, &GraphicsSurface), With<Unpublished>>()
-        .iter(app.world())
-        .filter(|&(graphics, surface)| {
-            Some(graphics) != reader && (reads.contains(&graphics) || reads.contains(&surface.0))
+    let world = app.world();
+    let mut behind: Vec<Entity> = reads
+        .iter()
+        .filter_map(|&read| {
+            if world.get::<GraphicsSurface>(read).is_some() {
+                Some(read)
+            } else {
+                world.get::<SurfaceOwner>(read).map(SurfaceOwner::graphics)
+            }
         })
-        .map(|(graphics, _)| graphics)
+        .filter(|&graphics| {
+            Some(graphics) != reader && world.get::<Unpublished>(graphics).is_some()
+        })
         .collect();
+    behind.dedup();
     for graphics in behind {
         publish(app, graphics)?;
     }
@@ -1577,15 +1597,18 @@ pub fn warmup(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-pub fn record_command(
+pub(crate) fn record_command(
     In((graphics_entity, cmd)): In<(Entity, DrawCommand)>,
     mut graphics_query: Query<&mut CommandBuffer>,
+    mut closed: ResMut<crate::uses::ClosedUsers>,
 ) -> Result<()> {
     let mut command_buffer = graphics_query
         .get_mut(graphics_entity)
         .map_err(|_| ProcessingError::GraphicsNotFound)?;
 
-    command_buffer.push(cmd);
+    if command_buffer.push(cmd) {
+        closed.clear();
+    }
     Ok(())
 }
 

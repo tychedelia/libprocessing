@@ -106,6 +106,7 @@ impl Access {
 pub fn edit_material(app: &mut App, entity: Entity) -> Result<()> {
     if conflicts(app, &[], &[entity])?.any() {
         crate::material::snapshot(app.world_mut(), entity)?;
+        crate::uses::dependencies_changed(app.world_mut());
     }
     Ok(())
 }
@@ -129,6 +130,7 @@ pub fn edit_mesh(app: &mut App, entity: Entity) -> Result<()> {
     if let Some(mut geometry) = world.get_mut::<Geometry>(entity) {
         geometry.handle = copy;
     }
+    crate::uses::dependencies_changed(world);
     Ok(())
 }
 
@@ -181,10 +183,19 @@ fn plan(conflicts: Conflicts, orderable: bool, after_gpu_writes: bool) -> WriteP
     }
 }
 
-/// Call before reading `entity` back to the CPU: true if queued work writes it, so it has to
-/// render first.
-pub fn read(app: &mut App, entity: Entity) -> Result<bool> {
-    Ok(conflicts(app, &[entity], &[])?.writers)
+/// Call before reading `entity` back to the CPU: true if queued work has to render first. Queued
+/// GPU writes always do; copies of CPU data only when `current` says the CPU copy isn't current.
+pub fn read(app: &mut App, entity: Entity, current: impl FnOnce(&World) -> bool) -> Result<bool> {
+    let conflicts = conflicts(app, &[entity], &[])?;
+    if !conflicts.writers {
+        return Ok(false);
+    }
+    let world = app.world();
+    let mut access = Access::default();
+    access.read(world, entity);
+    let queued = world.resource::<QueuedAccess>();
+    let computed = access.reads.iter().any(|id| queued.gpu_writes.contains(id));
+    Ok(computed || !current(world))
 }
 
 /// Call before recording an instanced draw of `particles`: their instances are packed before any
@@ -225,17 +236,16 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<WritePlan> {
         crate::uses::close_writers_and_users(app, entity)?;
     }
     crate::graphics::publish_read(app, None, &touches)?;
-    let world = app.world_mut();
-    let mut canvases = world.query::<(
-        &crate::graphics::GraphicsSurface,
-        Has<crate::graphics::Queued>,
-    )>();
     let world = app.world();
     // a kernel binding a canvas still drawing waits for it to render
     let drawing = touches.iter().any(|&entity| {
-        canvases
-            .iter(world)
-            .any(|(surface, queued)| queued && surface.0 == entity)
+        world
+            .get::<crate::graphics::SurfaceOwner>(entity)
+            .is_some_and(|owner| {
+                world
+                    .get::<crate::graphics::Queued>(owner.graphics())
+                    .is_some()
+            })
     });
     if drawing {
         return Ok(WritePlan::Pump);
@@ -250,6 +260,8 @@ pub fn structural(app: &mut App, entity: Entity) -> Result<()> {
     if conflicts(app, &[], &[entity])?.any() {
         crate::graphics::pump(app);
     }
+    // the change that follows can alter what `entity` stands for
+    crate::uses::dependencies_changed(app.world_mut());
     Ok(())
 }
 
@@ -422,10 +434,8 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
         owned.push(surface.0);
     }
     let owner = world
-        .query::<(Entity, &crate::graphics::GraphicsSurface)>()
-        .iter(world)
-        .find(|(_, surface)| surface.0 == entity)
-        .map(|(graphics, _)| graphics);
+        .get::<crate::graphics::SurfaceOwner>(entity)
+        .map(crate::graphics::SurfaceOwner::graphics);
     owned.extend(owner);
     if let Some(particles) = world.get::<Particles>(entity) {
         owned.extend(particles.buffers.values().copied());

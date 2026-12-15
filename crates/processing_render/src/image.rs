@@ -1162,20 +1162,24 @@ pub fn queue_cpu_writes(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
+/// Whether image `entity`'s CPU copy holds its current pixels.
+fn cpu_current(world: &World, entity: Entity) -> bool {
+    let Some(p_image) = world.get::<Image>(entity) else {
+        return false;
+    };
+    p_image.coherence != Coherence::GpuAhead
+        && world
+            .resource::<Assets<bevy::image::Image>>()
+            .get(&p_image.handle)
+            .is_some_and(|image| image.data.is_some())
+}
+
 /// Reads GPU-written pixels back into the CPU copy, so CPU reads and writes see them
 pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
-    if crate::access::read(app, entity)? {
+    if crate::access::read(app, entity, |world| cpu_current(world, entity))? {
         crate::graphics::pump(app);
     }
-    let world = app.world();
-    let p_image = world
-        .get::<Image>(entity)
-        .ok_or(ProcessingError::ImageNotFound)?;
-    let has_cpu = world
-        .resource::<Assets<bevy::image::Image>>()
-        .get(&p_image.handle)
-        .is_some_and(|image| image.data.is_some());
-    if has_cpu && p_image.coherence != Coherence::GpuAhead {
+    if cpu_current(app.world(), entity) {
         return Ok(());
     }
     let texture = gpu_texture(app, entity)?;

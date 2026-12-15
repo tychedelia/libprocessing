@@ -132,6 +132,8 @@ impl Plugin for ProcessingRenderPlugin {
 
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<access::QueuedAccess>()
+            .init_resource::<uses::CommandBuffers>()
+            .init_resource::<uses::ClosedUsers>()
             .init_resource::<render::pool::BatchMaterials>()
             .add_systems(First, activate_cameras)
             .add_systems(Last, unqueue)
@@ -855,10 +857,14 @@ pub fn graphics_record_command(graphics_entity: Entity, cmd: DrawCommand) -> err
         {
             access::prepared_read(app, *particles)?;
         }
-        app.world_mut()
+        let changed = app
+            .world_mut()
             .get_mut::<render::command::CommandBuffer>(graphics_entity)
             .ok_or(error::ProcessingError::GraphicsNotFound)?
             .push(cmd);
+        if changed {
+            uses::dependencies_changed(app.world_mut());
+        }
         Ok(())
     })
 }
@@ -2356,6 +2362,7 @@ fn bind_particles_buffers(
             tracked.bind_entity(slot.binding(), buffer);
         }
     }
+    uses::dependencies_changed(app.world_mut());
 }
 
 fn material_set_particles_buffer(
@@ -2481,6 +2488,7 @@ pub fn material_set(
                 .into_mut()
                 .bind(&name, &value, writes);
         }
+        uses::dependencies_changed(app.world_mut());
         Ok(())
     })
 }
@@ -2877,7 +2885,12 @@ pub fn buffer_write_element(entity: Entity, offset: u64, data: Vec<u8>) -> error
 }
 
 fn ensure_buffer_synced(app: &mut App, entity: Entity) -> error::Result<()> {
-    if access::read(app, entity)? {
+    let synced = |world: &World| {
+        world
+            .get::<compute::Buffer>(entity)
+            .is_some_and(|buffer| buffer.synced)
+    };
+    if access::read(app, entity, synced)? {
         graphics::pump(app);
     }
     let (handle, readback_buffer, size, synced) = {
@@ -3101,6 +3114,7 @@ pub fn shader_set(
             .or_default()
             .into_mut()
             .bind(&name, &value, writes);
+        uses::dependencies_changed(app.world_mut());
         Ok(())
     })
 }

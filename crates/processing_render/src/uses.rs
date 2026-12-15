@@ -1,4 +1,4 @@
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::{ecs::entity::EntityHashSet, platform::collections::HashMap, prelude::*};
 use processing_core::error::Result;
 
 use crate::{
@@ -170,27 +170,40 @@ pub(crate) fn rendered(world: &mut World) {
     world.resource_mut::<crate::access::QueuedAccess>().clear();
 }
 
+/// Every graphics' recorded commands, kept across calls.
+#[derive(Resource)]
+pub(crate) struct CommandBuffers(QueryState<(Entity, &'static CommandBuffer)>);
+
+impl FromWorld for CommandBuffers {
+    fn from_world(world: &mut World) -> Self {
+        Self(world.query())
+    }
+}
+
+/// The graphics but `except` whose recorded commands refer to `entity`.
+fn users(world: &mut World, entity: Entity, except: Option<Entity>) -> Vec<Entity> {
+    world.resource_scope(|world, mut buffers: Mut<CommandBuffers>| {
+        buffers.0.update_archetypes(world);
+        let world: &World = world;
+        buffers
+            .0
+            .iter_manual(world)
+            .filter(|&(graphics, buffer)| {
+                Some(graphics) != except && refers_to(world, graphics, buffer, entity)
+            })
+            .map(|(graphics, _)| graphics)
+            .collect()
+    })
+}
+
 /// Whether recorded commands of any graphics refer to `entity`.
 pub(crate) fn recorded(world: &mut World, entity: Entity) -> bool {
-    let mut buffers = world.query::<(Entity, &CommandBuffer)>();
-    let world: &World = world;
-    buffers
-        .iter(world)
-        .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
+    !users(world, entity, None).is_empty()
 }
 
 /// Closes the recorded commands of every graphics but `except` that refer to `entity`.
 pub fn close_users(app: &mut App, entity: Entity, except: Option<Entity>) -> Result<()> {
-    let mut buffers = app.world_mut().query::<(Entity, &CommandBuffer)>();
-    let world = app.world();
-    let users: Vec<Entity> = buffers
-        .iter(world)
-        .filter(|&(graphics, buffer)| {
-            Some(graphics) != except && refers_to(world, graphics, buffer, entity)
-        })
-        .map(|(graphics, _)| graphics)
-        .collect();
-    for graphics in users {
+    for graphics in users(app.world_mut(), entity, except) {
         crate::graphics::close(app, graphics)?;
     }
     Ok(())
@@ -208,19 +221,40 @@ pub fn close_graphics_users(app: &mut App, graphics: Entity) -> Result<()> {
     Ok(())
 }
 
+/// Entities whose recorded users and writers are closed, until recorded dependencies change.
+#[derive(Resource, Default)]
+pub(crate) struct ClosedUsers(EntityHashSet);
+
+impl ClosedUsers {
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Call when what recorded commands depend on may have changed.
+pub(crate) fn dependencies_changed(world: &mut World) {
+    world.resource_mut::<ClosedUsers>().0.clear();
+}
+
 /// The graphics that renders into the surface `entity`.
-fn canvas_owner(world: &mut World, entity: Entity) -> Option<Entity> {
+fn canvas_owner(world: &World, entity: Entity) -> Option<Entity> {
     world
-        .query::<(Entity, &crate::graphics::GraphicsSurface)>()
-        .iter(world)
-        .find(|(_, surface)| surface.0 == entity)
-        .map(|(graphics, _)| graphics)
+        .get::<crate::graphics::SurfaceOwner>(entity)
+        .map(crate::graphics::SurfaceOwner::graphics)
 }
 
 /// Closes what is recorded to use or render into `entity`.
 pub(crate) fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<()> {
-    if let Some(owner) = canvas_owner(app.world_mut(), entity) {
+    if app.world().resource::<ClosedUsers>().0.contains(&entity) {
+        return Ok(());
+    }
+    if let Some(owner) = canvas_owner(app.world(), entity) {
         crate::graphics::close(app, owner)?;
     }
-    close_users(app, entity, None)
+    close_users(app, entity, None)?;
+    app.world_mut()
+        .resource_mut::<ClosedUsers>()
+        .0
+        .insert(entity);
+    Ok(())
 }
