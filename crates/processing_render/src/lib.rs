@@ -847,7 +847,7 @@ pub fn graphics_record_command(graphics_entity: Entity, cmd: DrawCommand) -> err
             ..
         } = &cmd
         {
-            particles::settle_instances(app, *particles);
+            access::prepared_read(app, *particles)?;
         }
         app.world_mut()
             .get_mut::<render::command::CommandBuffer>(graphics_entity)

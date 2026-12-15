@@ -223,18 +223,6 @@ impl<K> DrawSlots<K> {
     }
 }
 
-/// Instanced draws pack before any camera runs, so queued compute writing them renders first.
-pub fn settle_instances(app: &mut App, particles: Entity) {
-    let world = app.world();
-    let Some(p) = world.get::<Particles>(particles) else {
-        return;
-    };
-    let pending = world.resource::<crate::compute_camera::PendingCompute>();
-    if p.buffers.values().any(|&buffer| pending.contains(buffer)) {
-        crate::graphics::pump(app);
-    }
-}
-
 /// Hides every particle draw once an update has rendered it.
 pub fn rendered(world: &mut World) {
     let entities: Vec<Entity> = world

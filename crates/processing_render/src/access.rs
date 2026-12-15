@@ -168,6 +168,18 @@ pub fn read(app: &mut App, entity: Entity) -> Result<bool> {
     Ok(conflicts(app, &[entity], &[])?.writers)
 }
 
+/// Call before recording an instanced draw of `particles`: their instances are packed before any
+/// camera runs, so queued work writing them renders first.
+pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
+    let world = app.world();
+    let mut access = Access::default();
+    access.read(world, particles);
+    if overlap(world.resource::<QueuedAccess>(), &access).writers {
+        crate::graphics::pump(app);
+    }
+    Ok(())
+}
+
 /// Where a dispatch of the kernel `shader` runs, and the entities it binds.
 pub fn dispatch(app: &mut App, shader: Entity) -> Result<(WritePlan, Vec<Entity>)> {
     let world = app.world();
