@@ -162,6 +162,12 @@ fn plan(conflicts: Conflicts, orderable: bool) -> WritePlan {
     }
 }
 
+/// Call before reading `entity` back to the CPU: true if queued work writes it, so it has to
+/// render first.
+pub fn read(app: &mut App, entity: Entity) -> Result<bool> {
+    Ok(conflicts(app, &[entity], &[])?.writers)
+}
+
 /// Where a dispatch of the kernel `shader` runs, and the entities it binds.
 pub fn dispatch(app: &mut App, shader: Entity) -> Result<(WritePlan, Vec<Entity>)> {
     let world = app.world();
@@ -243,6 +249,10 @@ impl QueuedAccess {
     pub fn clear(&mut self) {
         self.reads.clear();
         self.writes.clear();
+    }
+
+    pub fn writes(&self) -> impl Iterator<Item = Id> + '_ {
+        self.writes.iter().copied()
     }
 }
 

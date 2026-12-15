@@ -2839,7 +2839,7 @@ pub fn buffer_write_element(entity: Entity, offset: u64, data: Vec<u8>) -> error
 }
 
 fn ensure_buffer_synced(app: &mut App, entity: Entity) -> error::Result<()> {
-    if uses::queued_write(app, entity)? {
+    if access::read(app, entity)? {
         graphics::pump(app);
     }
     let (handle, readback_buffer, size, synced) = {
@@ -3112,7 +3112,8 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .unwrap()?;
         }
         if !queued {
-            compute::invalidate(app.world_mut(), &touches);
+            let written = access::kernel(app.world(), entity).writes;
+            compute::invalidate(app.world_mut(), &written);
         }
         Ok(())
     })

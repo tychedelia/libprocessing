@@ -30,30 +30,6 @@ pub(crate) fn expand(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
     }
 }
 
-/// Whether `entity` is bound where it can be written.
-fn writable(world: &World, entity: Entity) -> bool {
-    world
-        .get::<crate::compute::Buffer>(entity)
-        .is_some_and(|buffer| buffer.bound_rw)
-        || world
-            .get::<crate::image::Image>(entity)
-            .is_some_and(|image| image.bound_rw)
-}
-
-/// Whether queued work may write `entity`.
-pub(crate) fn written_by_queued(world: &World, entity: Entity) -> bool {
-    world
-        .resource::<crate::compute_camera::PendingCompute>()
-        .contains(entity)
-        || (world.resource::<QueuedUses>().contains(entity) && writable(world, entity))
-}
-
-/// Closes recorded draws using `entity` and says whether queued work may write it.
-pub fn queued_write(app: &mut App, entity: Entity) -> Result<bool> {
-    queued_use(app, entity)?;
-    Ok(written_by_queued(app.world(), entity))
-}
-
 /// The entities a material reads besides its own asset, by uniform name, and whether its shader can
 /// write them.
 #[derive(Component, Default)]

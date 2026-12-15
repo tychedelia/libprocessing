@@ -199,29 +199,30 @@ pub fn read_buffer_gpu(
     Ok(bytes)
 }
 
-/// Marks the CPU copies of what the update's queued work may have written as stale.
+/// Marks the CPU copies of what the update's queued work wrote as stale.
 pub fn invalidate_written(world: &mut World) {
-    let mut written: Vec<Entity> = world.resource::<crate::uses::QueuedUses>().iter().collect();
-    written.extend(
-        world
-            .resource::<crate::compute_camera::PendingCompute>()
-            .iter(),
-    );
+    let written: Vec<crate::access::Id> = world
+        .resource::<crate::access::QueuedAccess>()
+        .writes()
+        .collect();
     invalidate(world, &written);
 }
 
-/// Marks the CPU copies of `entities` that bindings may write as stale.
-pub fn invalidate(world: &mut World, entities: &[Entity]) {
-    for &entity in entities {
-        if let Some(mut buffer) = world.get_mut::<Buffer>(entity)
-            && buffer.bound_rw
-            && buffer.synced
-        {
+/// Marks the CPU copies of the buffers and images in `written` as stale.
+pub fn invalidate(world: &mut World, written: &[crate::access::Id]) {
+    if written.is_empty() {
+        return;
+    }
+    let mut buffers = world.query::<&mut Buffer>();
+    for mut buffer in buffers.iter_mut(world) {
+        if buffer.synced && written.contains(&crate::access::Id::Buffer(buffer.handle.id())) {
             buffer.synced = false;
         }
-        if let Some(mut image) = world.get_mut::<crate::image::Image>(entity)
-            && image.bound_rw
-            && image.coherence != crate::image::Coherence::GpuAhead
+    }
+    let mut images = world.query::<&mut crate::image::Image>();
+    for mut image in images.iter_mut(world) {
+        if image.coherence != crate::image::Coherence::GpuAhead
+            && written.contains(&crate::access::Id::Image(image.handle.id()))
         {
             image.coherence = crate::image::Coherence::GpuAhead;
         }

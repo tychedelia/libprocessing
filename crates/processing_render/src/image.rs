@@ -1164,7 +1164,7 @@ pub fn queue_cpu_writes(app: &mut App, entity: Entity) -> Result<()> {
 
 /// Reads GPU-written pixels back into the CPU copy, so CPU reads and writes see them
 pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
-    if crate::uses::queued_write(app, entity)? {
+    if crate::access::read(app, entity)? {
         crate::graphics::pump(app);
     }
     let world = app.world();
