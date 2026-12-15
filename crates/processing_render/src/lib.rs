@@ -1455,15 +1455,21 @@ pub fn image_size(entity: Entity) -> error::Result<(u32, u32)> {
 pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error::Result<()> {
     app_mut(|app| {
         image::check_loaded(app.world(), dst)?;
+        let handle = |app: &App, entity| {
+            app.world()
+                .get::<image::Image>(entity)
+                .map(|image| image.handle.clone())
+                .ok_or(error::ProcessingError::ImageNotFound)
+        };
         if !src_is_graphics {
             image::check_loaded(app.world(), src)?;
-            let handles = |app: &App, entity| {
-                app.world()
-                    .get::<image::Image>(entity)
-                    .map(|image| image.handle.clone())
-                    .ok_or(error::ProcessingError::ImageNotFound)
-            };
-            let (src_handle, dst_handle) = (handles(app, src)?, handles(app, dst)?);
+            if handle(app, src)? == handle(app, dst)? {
+                return Ok(());
+            }
+        }
+        image::ensure_render_target(app, dst)?;
+        if !src_is_graphics {
+            let (src_handle, dst_handle) = (handle(app, src)?, handle(app, dst)?);
             let gpu = app
                 .sub_app(bevy::render::RenderApp)
                 .world()

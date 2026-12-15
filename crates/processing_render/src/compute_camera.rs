@@ -500,14 +500,13 @@ fn run_compute(
                     warn!("image copy dropped: an image is not on the GPU");
                     continue;
                 };
-                let format = target.texture_descriptor.format;
                 blitter.copy(
                     render_device.wgpu_device(),
                     encoder,
                     &source.texture_view,
                     &target.texture_view,
-                    format,
-                    crate::image::sample_filter(&render_device, format),
+                    target.texture_descriptor.format,
+                    crate::image::sample_filter(&render_device, source.texture_descriptor.format),
                     false,
                 );
             }

@@ -189,16 +189,16 @@ pub fn blit(
     let dst_view: &wgpu::TextureView = &dst.texture_view;
     let format = dst.texture_descriptor.format;
 
-    let src_view: &wgpu::TextureView = match &source {
+    let (src_view, src_format): (&wgpu::TextureView, TextureFormat) = match &source {
         BlitSource::Image(handle) => {
-            &gpu_images
+            let src = gpu_images
                 .get(handle)
-                .ok_or(ProcessingError::ImageNotFound)?
-                .texture_view
+                .ok_or(ProcessingError::ImageNotFound)?;
+            (&src.texture_view, src.texture_descriptor.format)
         }
         BlitSource::Graphics(entity) => {
             crate::graphics::find_view_target(view_targets.iter(), *entity)
-                .map(|vt| vt.main_texture_view())
+                .map(|vt| (&**vt.main_texture_view(), vt.main_texture_format()))
                 .ok_or(ProcessingError::GraphicsNotFound)?
         }
     };
@@ -207,7 +207,7 @@ pub fn blit(
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("processing_blit"),
     });
-    let filter = sample_filter(&render_device, format);
+    let filter = sample_filter(&render_device, src_format);
     cache.copy(
         device,
         &mut encoder,
@@ -1095,6 +1095,49 @@ pub(crate) fn upload_pending(
             p_image.coherence = Coherence::InSync;
         }
     }
+}
+
+/// Lets image `entity` be drawn into, re-preparing its texture once if it could not be.
+pub fn ensure_render_target(app: &mut App, entity: Entity) -> Result<()> {
+    let handle = app
+        .world()
+        .get::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .handle
+        .clone();
+    let descriptor = app
+        .world()
+        .resource::<Assets<bevy::image::Image>>()
+        .get(&handle)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .texture_descriptor
+        .clone();
+    if descriptor.usage.contains(TextureUsages::RENDER_ATTACHMENT) {
+        return Ok(());
+    }
+    let features = app.world().resource::<RenderDevice>().features();
+    if !descriptor
+        .format
+        .guaranteed_format_features(features)
+        .allowed_usages
+        .contains(TextureUsages::RENDER_ATTACHMENT)
+    {
+        return Err(ProcessingError::UnsupportedTextureFormat);
+    }
+    // the texture is re-prepared from the CPU copy, so it must hold the current pixels
+    sync_cpu(app, entity)?;
+    app.world_mut()
+        .resource_mut::<Assets<bevy::image::Image>>()
+        .get_mut(&handle)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .texture_descriptor
+        .usage |= TextureUsages::RENDER_ATTACHMENT;
+    app.world_mut()
+        .get_mut::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .coherence = Coherence::InSync;
+    crate::graphics::pump(app);
+    Ok(())
 }
 
 /// Uploads an image's pending CPU writes now, for GPU work that runs outside a frame
