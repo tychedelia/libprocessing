@@ -67,7 +67,7 @@ impl MaterialBindings {
 }
 
 /// The entities a draw referring to `entity` reads besides `entity` itself.
-fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
+pub(crate) fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
     if let Some(bindings) = world.get::<MaterialBindings>(entity) {
         for bound in bindings.entities() {
             expand(world, bound, &mut f);

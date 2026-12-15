@@ -347,3 +347,8 @@ frame = 3
 name = "py_copy_into_loaded_image"
 python = "Demos/Tests/copy_into_loaded_image.py"
 frame = 3
+
+[[case]]
+name = "py_blend_graphics_after_set"
+python = "Demos/Tests/blend_graphics_after_set.py"
+frame = 3

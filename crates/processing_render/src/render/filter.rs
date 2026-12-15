@@ -292,6 +292,7 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
             return Err(ProcessingError::ResourceNotReady("filter binding".into()));
         }
     }
+    crate::graphics::publish_read(app, Some(graphics), &[filter])?;
     crate::graphics::make_room(app, graphics)?;
     let pass = prepare(app, filter, format, size)?;
     crate::uses::queue_bindings(app.world_mut(), filter, graphics);
@@ -311,6 +312,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
             UVec2::new(p_image.size.width, p_image.size.height),
         )
     };
+    crate::graphics::publish_read(app, None, &[filter])?;
     let (reads, mut writes) = binding_entities(app.world(), filter);
     writes.push(image);
     let ready = app

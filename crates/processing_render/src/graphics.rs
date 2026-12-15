@@ -1199,7 +1199,11 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
 /// Publishes the graphics other than `reader` whose output `reads` includes.
 pub(crate) fn publish_read(app: &mut App, reader: Option<Entity>, reads: &[Entity]) -> Result<()> {
     let world = app.world();
-    let mut behind: Vec<Entity> = reads
+    let mut expanded = reads.to_vec();
+    for &read in reads {
+        crate::uses::read_through(world, read, |bound| expanded.push(bound));
+    }
+    let mut behind: Vec<Entity> = expanded
         .iter()
         .filter_map(|&read| {
             if world.get::<GraphicsSurface>(read).is_some() {
@@ -1212,6 +1216,7 @@ pub(crate) fn publish_read(app: &mut App, reader: Option<Entity>, reads: &[Entit
             Some(graphics) != reader && world.get::<Unpublished>(graphics).is_some()
         })
         .collect();
+    behind.sort();
     behind.dedup();
     for graphics in behind {
         publish(app, graphics)?;
