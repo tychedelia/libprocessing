@@ -392,7 +392,7 @@ pub fn flush_draw_commands(
             Camera3dDepthLoadOp::Load
         };
 
-        let mut draw_commands = std::mem::take(&mut cmd_buffer.commands);
+        let mut draw_commands = cmd_buffer.take_commands();
         let mut batch = BatchState::new(
             graphics_entity,
             segment,

@@ -3442,7 +3442,7 @@ pub fn graphics_text_glyph_colors(
 
 /// Snapshot a graphics entity's text state and the shared `TextContext`.
 fn text_query_state(
-    app: &App,
+    app: &mut App,
     graphics_entity: Entity,
     max_w: Option<f32>,
     max_h: Option<f32>,
@@ -3450,14 +3450,26 @@ fn text_query_state(
     render::primitive::text::OwnedTextParams,
     text::font::TextContext,
 )> {
-    let world = app.world();
-    let state = world
-        .get::<render::RenderState>(graphics_entity)
-        .ok_or(error::ProcessingError::GraphicsNotFound)?;
+    let world = app.world_mut();
+    let (start, mut style) = match world
+        .get_mut::<render::command::CommandBuffer>(graphics_entity)
+        .and_then(|mut buffer| buffer.recorded_style.take())
+    {
+        Some(recorded) => recorded,
+        None => (
+            0,
+            world
+                .get::<render::RenderState>(graphics_entity)
+                .ok_or(error::ProcessingError::GraphicsNotFound)?
+                .style
+                .clone(),
+        ),
+    };
     // text style commands are queued until the next flush
-    let mut style = state.style.clone();
+    let world = app.world();
+    let mut end = start;
     if let Some(buffer) = world.get::<render::command::CommandBuffer>(graphics_entity) {
-        for cmd in &buffer.commands {
+        for cmd in buffer.commands.iter().skip(start) {
             match cmd {
                 DrawCommand::PushStyle => style.push(),
                 DrawCommand::PopStyle => style.pop(),
@@ -3468,9 +3480,18 @@ fn text_query_state(
                 }),
             }
         }
+        end = buffer.commands.len();
     }
     let params = render::primitive::text::OwnedTextParams::from_style(&style, max_w, max_h);
     let text_cx = world.resource::<text::font::TextContext>().clone();
+    // an empty buffer's style is the render state's, which a new frame resets
+    if end > 0
+        && let Some(mut buffer) = app
+            .world_mut()
+            .get_mut::<render::command::CommandBuffer>(graphics_entity)
+    {
+        buffer.recorded_style = Some((end, style));
+    }
     Ok((params, text_cx))
 }
 

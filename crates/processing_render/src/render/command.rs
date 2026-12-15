@@ -956,6 +956,8 @@ pub struct CommandBuffer {
     pub commands: Vec<DrawCommand>,
     /// Every entity the commands refer to, and when the pass reads it.
     pub references: EntityHashMap<Read>,
+    /// The style after the first `.0` commands, so queries replay only what came after.
+    pub(crate) recorded_style: Option<(usize, crate::render::style::StyleStack)>,
 }
 
 impl CommandBuffer {
@@ -986,5 +988,12 @@ impl CommandBuffer {
     pub fn clear(&mut self) {
         self.commands.clear();
         self.references.clear();
+        self.recorded_style = None;
+    }
+
+    /// Takes the commands for a flush.
+    pub fn take_commands(&mut self) -> Vec<DrawCommand> {
+        self.recorded_style = None;
+        std::mem::take(&mut self.commands)
     }
 }
