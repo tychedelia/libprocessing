@@ -505,6 +505,36 @@ pub struct KernelDispatch {
     pub workgroups: [u32; 3],
 }
 
+/// Whether everything `shader` binds is available; a missing GPU resource drops its binding,
+/// and wgpu panics on an incomplete bind group.
+pub(crate) fn check_bindings(
+    shader: &DynamicShader,
+    has_buffer: impl Fn(&Handle<ShaderBuffer>) -> bool,
+    has_image: impl Fn(&Handle<bevy::image::Image>) -> bool,
+    bound_elsewhere: impl Fn(&str) -> bool,
+) -> ProcessingResult<()> {
+    for param in shader.reflection().parameters() {
+        let Some(name) = param.name() else { continue };
+        let ready = match (shader.buffer_handle(name), shader.image_handle(name)) {
+            (Some(handle), _) => has_buffer(handle),
+            (_, Some(handle)) => has_image(handle),
+            _ => true,
+        };
+        if !ready {
+            return Err(ProcessingError::ResourceNotReady(name.to_string()));
+        }
+        if matches!(param.category(), ParameterCategory::Storage { .. })
+            && shader.buffer_handle(name).is_none()
+            && !bound_elsewhere(name)
+        {
+            return Err(ProcessingError::InvalidArgument(format!(
+                "nothing is bound to the shader's storage array `{name}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[derive(SystemParam)]
 pub struct KernelParams<'w> {
     pipeline_cache: Res<'w, PipelineCache>,
@@ -523,26 +553,12 @@ impl KernelParams<'_> {
             .ok_or(ProcessingError::PipelineNotReady(0))?;
         let shader = &kernel.shader;
         let reflection = shader.reflection();
-        // a missing GPU resource drops its binding, and wgpu panics on an incomplete bind group
-        for param in reflection.parameters() {
-            let Some(name) = param.name() else { continue };
-            let ready = match (shader.buffer_handle(name), shader.image_handle(name)) {
-                (Some(handle), _) => self.gpu_buffers.get(handle).is_some(),
-                (_, Some(handle)) => self.gpu_images.get(handle).is_some(),
-                _ => true,
-            };
-            if !ready {
-                return Err(ProcessingError::ResourceNotReady(name.to_string()));
-            }
-            if matches!(param.category(), ParameterCategory::Storage { .. })
-                && shader.buffer_handle(name).is_none()
-                && !kernel.mesh_bindings.iter().any(|(n, _)| n == name)
-            {
-                return Err(ProcessingError::InvalidArgument(format!(
-                    "nothing is bound to the shader's storage array `{name}`"
-                )));
-            }
-        }
+        check_bindings(
+            shader,
+            |handle| self.gpu_buffers.get(handle).is_some(),
+            |handle| self.gpu_images.get(handle).is_some(),
+            |name| kernel.mesh_bindings.iter().any(|(n, _)| n == name),
+        )?;
         for (name, resolved) in &kernel.mesh_bindings {
             if reflection.parameter(name).is_none() {
                 return Err(ProcessingError::UnknownShaderProperty(name.clone()));

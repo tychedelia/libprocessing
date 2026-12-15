@@ -337,3 +337,8 @@ frame = 3
 name = "py_shared_image_writes_interleaved"
 python = "Demos/Tests/shared_image_writes_interleaved.py"
 frame = 3
+
+[[case]]
+name = "py_blend_new_image_after_draw"
+python = "Demos/Tests/blend_new_image_after_draw.py"
+frame = 3

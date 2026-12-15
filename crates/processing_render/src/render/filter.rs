@@ -20,7 +20,7 @@ use bevy::{
         },
         renderer::{RenderContext, ViewQuery},
         renderer::{RenderDevice, RenderQueue},
-        storage::GpuShaderBuffer,
+        storage::{GpuShaderBuffer, ShaderBuffer},
         texture::GpuImage,
         view::ViewTarget,
     },
@@ -286,8 +286,11 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
         .ok_or(ProcessingError::FilterNotFound)?
         .pipelines
         .contains_key(&format);
-    if !compiled {
+    if !compiled || !bindings_ready(app, filter)? {
         crate::graphics::pump(app);
+        if !bindings_ready(app, filter)? {
+            return Err(ProcessingError::ResourceNotReady("filter binding".into()));
+        }
     }
     crate::graphics::make_room(app, graphics)?;
     let pass = prepare(app, filter, format, size)?;
@@ -319,7 +322,8 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
         && app
             .world()
             .get::<Filter>(filter)
-            .is_some_and(|f| f.pipelines.contains_key(&format));
+            .is_some_and(|f| f.pipelines.contains_key(&format))
+        && bindings_ready(app, filter)?;
     let plan = crate::access::work(app, &reads, &writes, ready)?;
     if let crate::access::WritePlan::Ordered { .. } = plan {
         crate::image::sync_gpu(app, image)?;
@@ -339,6 +343,9 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
     }
     // extracts the shader and any image the filter samples to the render world
     crate::graphics::pump(app);
+    if !bindings_ready(app, filter)? {
+        return Err(ProcessingError::ResourceNotReady("filter binding".into()));
+    }
     crate::image::flush_uploads(app)?;
     let texture = crate::image::texture_for_write(app, image)?;
     let pass = prepare(app, filter, texture.format(), size)?;
@@ -349,6 +356,37 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
     let written = crate::access::bindings_written(app.world(), filter);
     crate::compute::invalidate(app.world_mut(), &written);
     Ok(())
+}
+
+/// Whether everything the filter binds is on the GPU or reaches it in the next update; errors if a
+/// binding is missing.
+fn bindings_ready(app: &App, filter: Entity) -> ProcessingResult<bool> {
+    let f = app
+        .world()
+        .get::<Filter>(filter)
+        .ok_or(ProcessingError::FilterNotFound)?;
+    let world = app.world();
+    let render_world = app.sub_app(RenderApp).world();
+    let gpu_buffers = render_world.resource::<RenderAssets<GpuShaderBuffer>>();
+    let gpu_images = render_world.resource::<RenderAssets<GpuImage>>();
+    match crate::compute::check_bindings(
+        &f.shader,
+        |handle| {
+            gpu_buffers.get(handle).is_some()
+                || world.resource::<Assets<ShaderBuffer>>().contains(handle)
+        },
+        |handle| {
+            gpu_images.get(handle).is_some()
+                || world
+                    .resource::<Assets<bevy::image::Image>>()
+                    .contains(handle)
+        },
+        |_| false,
+    ) {
+        Ok(()) => Ok(true),
+        Err(ProcessingError::ResourceNotReady(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The entities the filter's bindings read, and those they write.
@@ -472,8 +510,12 @@ fn filter_segment(
         gpu_buffers: &gpu_buffers,
         sampler: &filter_sampler.0,
     };
-    let Ok(inputs) = context.begin(&mut pass) else {
-        return;
+    let inputs = match context.begin(&mut pass) {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            warn!("filter skipped: {error}");
+            return;
+        }
     };
     let encoder = render_context.command_encoder();
     for index in 0..pass.passes {
@@ -573,6 +615,12 @@ struct PassInputs {
 
 impl PassContext<'_> {
     fn begin(&self, pass: &mut FilterPass) -> ProcessingResult<PassInputs> {
+        crate::compute::check_bindings(
+            &pass.shader,
+            |handle| self.gpu_buffers.get(handle).is_some(),
+            |handle| self.gpu_images.get(handle).is_some(),
+            |_| false,
+        )?;
         // Fill the engine-owned `filter` uniform (only the fields the shader uses).
         let resolution = Vec2::new(pass.size.x as f32, pass.size.y as f32);
         let texel = Vec2::new(1.0 / resolution.x, 1.0 / resolution.y);
