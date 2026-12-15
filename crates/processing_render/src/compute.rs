@@ -55,7 +55,6 @@ pub struct Buffer {
     pub readback_buffer: WgpuBuffer,
     pub size: u64,
     pub(crate) synced: bool,
-    pub(crate) bound_rw: bool,
     /// Bytes written to the CPU copy and not yet to the GPU.
     pub(crate) pending: Option<(u64, u64)>,
 }
@@ -190,7 +189,6 @@ pub fn create_buffer(
             readback_buffer: readback_buffer(&render_device, size),
             size,
             synced: true,
-            bound_rw: false,
             pending: None,
         })
         .id()
@@ -211,7 +209,6 @@ pub fn create_buffer_with_usage(
             readback_buffer: readback_buffer(&render_device, size),
             size,
             synced: true,
-            bound_rw: false,
             pending: None,
         })
         .id()
@@ -231,7 +228,6 @@ pub fn create_buffer_with_data(
             readback_buffer: readback_buffer(&render_device, size),
             size,
             synced: true,
-            bound_rw: false,
             pending: None,
         })
         .id()

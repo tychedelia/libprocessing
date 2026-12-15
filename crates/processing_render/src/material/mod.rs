@@ -103,7 +103,7 @@ pub fn set_property(
     mut extended_materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, ProcessingMaterial>>>,
     mut particles_materials: ResMut<Assets<crate::particles::material::ParticlesMaterial>>,
     mut custom_materials: ResMut<Assets<custom::CustomMaterial>>,
-    mut p_buffers: Query<&mut compute::Buffer>,
+    p_buffers: Query<&compute::Buffer>,
 ) -> error::Result<()> {
     let texture_handle = match &value {
         ShaderValue::Texture(img_entity) => Some(
@@ -148,8 +148,8 @@ pub fn set_property(
             .ok_or(ProcessingError::MaterialNotFound)?;
 
         if let ShaderValue::Buffer(buf_entity) = &value {
-            let mut buffer = p_buffers
-                .get_mut(*buf_entity)
+            let buffer = p_buffers
+                .get(*buf_entity)
                 .map_err(|_| ProcessingError::BufferNotFound)?;
 
             let category = mat
@@ -159,15 +159,12 @@ pub fn set_property(
                 .map(|p| p.category())
                 .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.clone()))?;
 
-            let ParameterCategory::Storage { read_only } = category else {
+            let ParameterCategory::Storage { .. } = category else {
                 return Err(ProcessingError::InvalidArgument(format!(
                     "property `{name}` expects {category:?}, got Buffer"
                 )));
             };
             mat.shader.insert(&name, buffer.handle.clone());
-            if !read_only {
-                buffer.bound_rw = true;
-            }
             return Ok(());
         }
 

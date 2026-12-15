@@ -460,7 +460,6 @@ fn make_buffer_with_usage(
             readback_buffer: readback,
             size: byte_size,
             synced: true,
-            bound_rw: false,
             pending: None,
         })
         .id()

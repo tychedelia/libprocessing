@@ -238,9 +238,13 @@ pub struct Image {
     /// Any pixel has alpha below one, so draws sampling it must blend
     pub translucent: bool,
     pub(crate) coherence: Coherence,
-    /// Bound as a storage texture, so any compute dispatch may write it
-    pub(crate) bound_rw: bool,
+    /// Handles given out for this image; it is destroyed when the last is released
+    holders: u32,
 }
+
+/// An image whose last handle was released, waiting to be destroyed
+#[derive(Component)]
+pub struct Released;
 
 /// Which copy of the pixels is newer; the other is brought up to date on demand
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,7 +338,7 @@ pub fn create(
             size,
             translucent,
             coherence: Coherence::InSync,
-            bound_rw: false,
+            holders: 1,
         },))
         .id()
 }
@@ -346,10 +350,37 @@ pub fn is_loaded(world: &World, handle: &Handle<bevy::image::Image>) -> bool {
     )
 }
 
+/// The live image holding `handle`, given out once more.
+fn hold_existing(world: &mut World, handle: &Handle<bevy::image::Image>) -> Option<Entity> {
+    let entity = world
+        .query_filtered::<(Entity, &Image), Without<Released>>()
+        .iter(world)
+        .find(|(_, p_image)| p_image.handle == *handle)
+        .map(|(entity, _)| entity)?;
+    world.get_mut::<Image>(entity)?.holders += 1;
+    Some(entity)
+}
+
+/// Releases one handle to image `entity`; true when it was the last.
+pub fn release(world: &mut World, entity: Entity) -> Result<bool> {
+    let mut p_image = world
+        .get_mut::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?;
+    p_image.holders = p_image.holders.saturating_sub(1);
+    if p_image.holders > 0 {
+        return Ok(false);
+    }
+    world.entity_mut(entity).insert(Released);
+    Ok(true)
+}
+
 pub fn from_handle(
     In(handle): In<Handle<bevy::image::Image>>,
     world: &mut World,
 ) -> Result<Entity> {
+    if let Some(entity) = hold_existing(world, &handle) {
+        return Ok(entity);
+    }
     let images = world.resource::<Assets<bevy::image::Image>>();
     let image = images.get(&handle).ok_or(ProcessingError::ImageNotFound)?;
 
@@ -375,7 +406,7 @@ pub fn from_handle(
             size,
             translucent,
             coherence,
-            bound_rw: false,
+            holders: 1,
         })
         .id())
 }
@@ -483,6 +514,9 @@ pub fn request(
     world: &mut World,
 ) -> Result<Entity> {
     let handle = load_start(world, &path, extension.as_deref())?;
+    if let Some(entity) = hold_existing(world, &handle) {
+        return Ok(entity);
+    }
     let texture_format = TextureFormat::Rgba8UnormSrgb;
     let readback_buffer = create_readback_buffer(
         world.resource::<RenderDevice>(),
@@ -504,7 +538,7 @@ pub fn request(
                 },
                 translucent: false,
                 coherence: Coherence::InSync,
-                bound_rw: false,
+                holders: 1,
             },
             Loading,
         ))

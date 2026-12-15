@@ -63,18 +63,15 @@ pub(crate) fn apply_shader_value(
                 .parameter(name)
                 .map(|p| p.category())
                 .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
-            let ParameterCategory::Storage { read_only } = category else {
+            let ParameterCategory::Storage { .. } = category else {
                 return Err(ProcessingError::InvalidArgument(format!(
                     "property `{name}` expects {category:?}, got Buffer",
                 )));
             };
-            let mut buffer = p_buffers
-                .get_mut(buf_entity)
+            let buffer = p_buffers
+                .get(buf_entity)
                 .map_err(|_| ProcessingError::BufferNotFound)?;
             shader.insert(name, buffer.handle.clone());
-            if !read_only {
-                buffer.bound_rw = true;
-            }
             Ok(())
         }
         ShaderValue::Texture(img_entity) => {
@@ -93,13 +90,10 @@ pub(crate) fn apply_shader_value(
                     "property `{name}` expects {category:?}, got Texture",
                 )));
             }
-            let mut image = p_images
-                .get_mut(img_entity)
+            let image = p_images
+                .get(img_entity)
                 .map_err(|_| ProcessingError::ImageNotFound)?;
             shader.insert(name, image.handle.clone());
-            if category == (ParameterCategory::StorageTexture { read_only: false }) {
-                image.bound_rw = true;
-            }
             Ok(())
         }
         v => {

@@ -1668,6 +1668,9 @@ pub fn image_set_sampler(entity: Entity, filter: u8, wrap_x: u8, wrap_y: u8) -> 
 /// Destroy an existing image and free its resources.
 pub fn image_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        if !image::release(app.world_mut(), entity)? {
+            return Ok(());
+        }
         destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(image::destroy, entity)
