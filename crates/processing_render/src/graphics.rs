@@ -48,6 +48,7 @@ impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderLayersManager>()
             .add_plugins(ExtractComponentPlugin::<GraphicsView>::default())
+            .add_plugins(ExtractComponentPlugin::<CanvasPatches>::default())
             .add_systems(
                 PostUpdate,
                 (
@@ -56,6 +57,101 @@ impl Plugin for GraphicsPlugin {
                         .before(bevy::light::SimulationLightSystems::AssignLightsToClusters),
                 ),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                bevy::core_pipeline::Core3d,
+                apply_canvas_patches
+                    .before(crate::image::blit_background)
+                    .before(bevy::core_pipeline::Core3dSystems::Prepass)
+                    .before(bevy::post_process::msaa_writeback::msaa_writeback),
+            );
+        }
+    }
+}
+
+/// Pixels written to a canvas while its passes were queued, applied when this segment's pass
+/// starts.
+#[derive(Component, Clone, Default, ExtractComponent)]
+#[extract_app(RenderApp)]
+pub struct CanvasPatches {
+    patches: Vec<(URect, Vec<u8>)>,
+    px_size: u32,
+}
+
+fn apply_canvas_patches(
+    view: bevy::render::renderer::ViewQuery<(&ViewTarget, &CanvasPatches)>,
+    render_device: Res<RenderDevice>,
+    mut render_context: bevy::render::renderer::RenderContext,
+) {
+    let (target, patches) = view.into_inner();
+    if patches.patches.is_empty() {
+        return;
+    }
+    let texture = target.main_texture().clone();
+    encode_patches(
+        &render_device,
+        render_context.command_encoder(),
+        &texture,
+        &patches.patches,
+        patches.px_size,
+    );
+}
+
+/// Copies pixel patches into `texture` in order, through one staging buffer.
+fn encode_patches(
+    render_device: &RenderDevice,
+    encoder: &mut bevy::render::render_resource::CommandEncoder,
+    texture: &Texture,
+    patches: &[(URect, Vec<u8>)],
+    px_size: u32,
+) {
+    let mut staging = Vec::new();
+    let mut offsets = Vec::with_capacity(patches.len());
+    for (rect, bytes) in patches {
+        let row = (rect.width() * px_size) as usize;
+        let padded = RenderDevice::align_copy_bytes_per_row(row);
+        offsets.push((staging.len() as u64, padded as u32));
+        for y in 0..rect.height() as usize {
+            staging.extend_from_slice(&bytes[y * row..(y + 1) * row]);
+            staging.resize(staging.len() + padded - row, 0);
+        }
+    }
+    let buffer = render_device.create_buffer_with_data(
+        &bevy::render::render_resource::BufferInitDescriptor {
+            label: Some("processing_canvas_patches"),
+            contents: &staging,
+            usage: bevy::render::render_resource::BufferUsages::COPY_SRC,
+        },
+    );
+    for ((rect, _), (offset, bytes_per_row)) in patches.iter().zip(offsets) {
+        encoder.copy_buffer_to_texture(
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: None,
+                },
+            },
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: Origin3d {
+                    x: rect.min.x,
+                    y: rect.min.y,
+                    z: 0,
+                },
+                aspect: Default::default(),
+            },
+            Extent3d {
+                width: rect.width(),
+                height: rect.height(),
+                depth_or_array_layers: 1,
+            },
+        );
     }
 }
 
@@ -68,6 +164,8 @@ pub struct Graphics {
     pixels: Option<Vec<u8>>,
     /// Part of `pixels` written by `set` and not uploaded yet
     dirty: Option<URect>,
+    /// Pixels written by `set` without a CPU copy and not uploaded yet, tightly packed, in order
+    patches: Vec<(URect, Vec<u8>)>,
 }
 
 /// The surface that draws of this graphics as an image refer to.
@@ -422,6 +520,7 @@ pub fn create(
             size,
             pixels: None,
             dirty: None,
+            patches: Vec::new(),
         },
     ));
     // no ambient light until a sketch asks for one
@@ -976,7 +1075,7 @@ pub fn close(app: &mut App, entity: Entity) -> Result<()> {
     users?;
     upload_dirty(app, entity)?;
     let presents = app.world().entity(entity).contains::<Present>();
-    if !has_commands(app, entity) && !presents {
+    if !has_commands(app, entity) && !presents && !has_patches(app.world(), entity) {
         return Ok(());
     }
     if has_commands(app, entity)
@@ -1031,6 +1130,8 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     let index = queued_segments(world, entity)?;
     let segment = segment(world, entity, index);
     sync_segment(world, entity, segment);
+    let patches = take_patches(world, entity)?;
+    world.entity_mut(segment).insert(patches);
     crate::render::share_draw_transients(world, entity, segment);
     let order = { world.resource_mut::<QueueOrder>().advance() };
     if let Some(mut camera) = world.get_mut::<Camera>(segment) {
@@ -1181,6 +1282,7 @@ fn segment(world: &mut World, graphics: Entity, index: usize) -> Entity {
         crate::render::pool::DrawPool::default(),
         crate::render::pool::BatchPool::default(),
         crate::image::BackgroundBlit::default(),
+        CanvasPatches::default(),
     ));
     if let Some(main_texture) = main_texture {
         segment.insert(CameraMainTexture(main_texture));
@@ -1243,19 +1345,27 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
     let Some(graphics) = app.world().get::<Graphics>(entity) else {
         return Ok(());
     };
-    let Some(rect) = graphics.dirty else {
+    if graphics.dirty.is_none() && graphics.patches.is_empty() {
         return Ok(());
-    };
+    }
     let (size, format) = (graphics.size, graphics.texture_format);
-    // a queue write lands before every pass still queued
-    if crate::access::write(app, entity, false)? == crate::access::WritePlan::Pump {
-        pump(app);
+    // a queue write lands before every pass still queued, so the next pass applies them instead
+    if crate::access::write(app, entity, false)? != crate::access::WritePlan::Now {
+        return Ok(());
     }
     let texture = view_target(app, entity)?.main_texture().clone();
+    let (dirty, patches) = {
+        let mut graphics = app
+            .world_mut()
+            .get_mut::<Graphics>(entity)
+            .ok_or(ProcessingError::GraphicsNotFound)?;
+        (graphics.dirty.take(), std::mem::take(&mut graphics.patches))
+    };
     let world = app.world();
-    if let Some(data) = world
-        .get::<Graphics>(entity)
-        .and_then(|g| g.pixels.as_deref())
+    if let Some(rect) = dirty
+        && let Some(data) = world
+            .get::<Graphics>(entity)
+            .and_then(|g| g.pixels.as_deref())
     {
         crate::image::write_rect(
             world.resource::<RenderQueue>(),
@@ -1266,11 +1376,62 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
             rect,
         )?;
     }
-    if let Some(mut graphics) = app.world_mut().get_mut::<Graphics>(entity) {
-        graphics.dirty = None;
+    if !patches.is_empty() {
+        let px_size = pixel_size(format)?;
+        app.world_mut()
+            .run_system_cached_with(upload_patches, (texture, patches, px_size as u32))
+            .unwrap();
     }
-    app.world_mut().entity_mut(entity).insert(Unpublished);
+    mark_unpublished(app.world_mut(), entity);
     Ok(())
+}
+
+/// Whether `graphics` has pixels written while its passes were queued.
+fn has_patches(world: &World, graphics: Entity) -> bool {
+    world
+        .get::<Graphics>(graphics)
+        .is_some_and(|g| !g.patches.is_empty() || g.dirty.is_some())
+}
+
+/// Takes the pixels written to `graphics` and not uploaded, for its next pass to apply.
+fn take_patches(world: &mut World, graphics: Entity) -> Result<CanvasPatches> {
+    let mut g = world
+        .get_mut::<Graphics>(graphics)
+        .ok_or(ProcessingError::GraphicsNotFound)?;
+    let px_size = pixel_size(g.texture_format)? as u32;
+    let mut patches = std::mem::take(&mut g.patches);
+    if let Some(rect) = g.dirty.take()
+        && let Some(data) = g.pixels.as_deref()
+    {
+        let stride = g.size.width as usize * px_size as usize;
+        let run = rect.width() as usize * px_size as usize;
+        let mut bytes = Vec::with_capacity(run * rect.height() as usize);
+        for y in rect.min.y..rect.max.y {
+            let start = y as usize * stride + rect.min.x as usize * px_size as usize;
+            bytes.extend_from_slice(&data[start..start + run]);
+        }
+        patches.push((rect, bytes));
+    }
+    Ok(CanvasPatches { patches, px_size })
+}
+
+/// The output of `graphics` no longer shows its canvas.
+fn mark_unpublished(world: &mut World, graphics: Entity) {
+    if world.get::<Unpublished>(graphics).is_none() {
+        world.entity_mut(graphics).insert(Unpublished);
+    }
+}
+
+fn upload_patches(
+    In((texture, patches, px_size)): In<(Texture, Vec<(URect, Vec<u8>)>, u32)>,
+    render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+) {
+    let mut encoder = render_device.create_command_encoder(&CommandEncoderDescriptor {
+        label: Some("processing_canvas_patches"),
+    });
+    encode_patches(&render_device, &mut encoder, &texture, &patches, px_size);
+    render_queue.submit(std::iter::once(encoder.finish()));
 }
 
 /// The canvas texture for a GPU reader, with pending `set` pixels uploaded
@@ -1487,7 +1648,11 @@ pub fn write_region(
     if x1 <= x0 || y1 <= y0 {
         return Ok(());
     }
-    close(app, entity)?;
+    if has_commands(app, entity) {
+        close(app, entity)?;
+    } else {
+        crate::uses::close_readers(app, entity)?;
+    }
     let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let clipped: Vec<LinearRgba> = (y0..y1)
         .flat_map(|dy| {
@@ -1514,28 +1679,16 @@ pub fn write_region(
             data[dst..dst + run].copy_from_slice(&bytes[row * run..(row + 1) * run]);
         }
         graphics.dirty = Some(graphics.dirty.map_or(rect, |d| d.union(rect)));
+        mark_unpublished(app.world_mut(), entity);
         return Ok(());
     }
-    if crate::access::write(app, entity, false)? == crate::access::WritePlan::Pump {
-        pump(app);
-    }
-    app.world_mut().entity_mut(entity).insert(Unpublished);
-    let texture = view_target(app, entity)?.main_texture().clone();
     app.world_mut()
-        .run_system_cached_with(
-            update_region_write,
-            (
-                entity,
-                texture,
-                x0 as u32,
-                y0 as u32,
-                cw,
-                ch,
-                bytes,
-                px_size as u32,
-            ),
-        )
-        .unwrap()
+        .get_mut::<Graphics>(entity)
+        .ok_or(ProcessingError::GraphicsNotFound)?
+        .patches
+        .push((rect, bytes));
+    mark_unpublished(app.world_mut(), entity);
+    Ok(())
 }
 
 pub fn apply_filter(app: &mut App, graphics: Entity, filter: Entity) -> Result<()> {

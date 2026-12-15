@@ -243,6 +243,26 @@ fn canvas_owner(world: &World, entity: Entity) -> Option<Entity> {
         .map(crate::graphics::SurfaceOwner::graphics)
 }
 
+/// Closes recorded draws of other graphics that sample `graphics` or its output, once until
+/// recorded dependencies change.
+pub(crate) fn close_readers(app: &mut App, graphics: Entity) -> Result<()> {
+    let surface = app
+        .world()
+        .get::<crate::graphics::GraphicsSurface>(graphics)
+        .map(|surface| surface.0);
+    for entity in std::iter::once(graphics).chain(surface) {
+        if app.world().resource::<ClosedUsers>().0.contains(&entity) {
+            continue;
+        }
+        close_users(app, entity, Some(graphics))?;
+        app.world_mut()
+            .resource_mut::<ClosedUsers>()
+            .0
+            .insert(entity);
+    }
+    Ok(())
+}
+
 /// Closes what is recorded to use or render into `entity`.
 pub(crate) fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<()> {
     if app.world().resource::<ClosedUsers>().0.contains(&entity) {

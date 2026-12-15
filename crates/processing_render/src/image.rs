@@ -61,7 +61,7 @@ pub struct BackgroundBlit(pub Option<Handle<bevy::image::Image>>);
 
 /// Clears the view target of a pass with a background image, then alpha-blends the image over
 /// it like Processing's `set(0, 0, img)`; the pass loads the result
-fn blit_background(
+pub(crate) fn blit_background(
     view: ViewQuery<(&ViewTarget, &BackgroundBlit)>,
     render_device: Res<RenderDevice>,
     gpu_images: Res<RenderAssets<GpuImage>>,
