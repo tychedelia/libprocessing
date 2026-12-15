@@ -35,7 +35,9 @@ pub struct ImagePlugin;
 impl Plugin for ImagePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ExtractComponentPlugin::<BackgroundBlit>::default());
-        app.add_systems(PreUpdate, finish_requests);
+        app.init_resource::<RecentSources>()
+            .add_systems(First, forget_sources)
+            .add_systems(PreUpdate, finish_requests);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.init_resource::<BlitterCache>();
         }
@@ -238,13 +240,7 @@ pub struct Image {
     /// Any pixel has alpha below one, so draws sampling it must blend
     pub translucent: bool,
     pub(crate) coherence: Coherence,
-    /// Handles given out for this image; it is destroyed when the last is released
-    holders: u32,
 }
-
-/// An image whose last handle was released, waiting to be destroyed
-#[derive(Component)]
-pub struct Released;
 
 /// Which copy of the pixels is newer; the other is brought up to date on demand
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,81 +334,75 @@ pub fn create(
             size,
             translucent,
             coherence: Coherence::InSync,
-            holders: 1,
         },))
         .id()
 }
 
-pub fn is_loaded(world: &World, handle: &Handle<bevy::image::Image>) -> bool {
-    matches!(
-        world.get_asset_server().load_state(handle),
-        LoadState::Loaded
-    )
+/// Path-loaded images kept for an update, so loads of one path in a frame read it once.
+#[derive(Resource, Default)]
+pub struct RecentSources(Vec<Handle<bevy::image::Image>>);
+
+pub fn forget_sources(mut sources: ResMut<RecentSources>) {
+    sources.0.clear();
 }
 
-/// The live image holding `handle`, given out once more.
-fn hold_existing(world: &mut World, handle: &Handle<bevy::image::Image>) -> Option<Entity> {
-    let entity = world
-        .query_filtered::<(Entity, &Image), Without<Released>>()
-        .iter(world)
-        .find(|(_, p_image)| p_image.handle == *handle)
-        .map(|(entity, _)| entity)?;
-    world.get_mut::<Image>(entity)?.holders += 1;
-    Some(entity)
-}
-
-/// Releases one handle to image `entity`; true when it was the last.
-pub fn release(world: &mut World, entity: Entity) -> Result<bool> {
-    let mut p_image = world
-        .get_mut::<Image>(entity)
-        .ok_or(ProcessingError::ImageNotFound)?;
-    p_image.holders = p_image.holders.saturating_sub(1);
-    if p_image.holders > 0 {
-        return Ok(false);
+/// A copy of `source` for one wrapper to own.
+pub fn detach(
+    world: &mut World,
+    source: &Handle<bevy::image::Image>,
+) -> Result<Handle<bevy::image::Image>> {
+    let mut image = world
+        .resource::<Assets<bevy::image::Image>>()
+        .get(source)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .clone();
+    image.asset_usage = RenderAssetUsages::all();
+    let renderable = image
+        .texture_descriptor
+        .format
+        .guaranteed_format_features(world.resource::<RenderDevice>().features())
+        .allowed_usages
+        .contains(TextureUsages::RENDER_ATTACHMENT);
+    if renderable {
+        image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
     }
-    world.entity_mut(entity).insert(Released);
-    Ok(true)
+    Ok(world
+        .resource_mut::<Assets<bevy::image::Image>>()
+        .add(image))
 }
 
+/// Wraps `handle`, which the new image owns from here on.
 pub fn from_handle(
     In(handle): In<Handle<bevy::image::Image>>,
     world: &mut World,
 ) -> Result<Entity> {
-    if let Some(entity) = hold_existing(world, &handle) {
-        return Ok(entity);
-    }
     let images = world.resource::<Assets<bevy::image::Image>>();
     let image = images.get(&handle).ok_or(ProcessingError::ImageNotFound)?;
-
     let size = image.texture_descriptor.size;
     let texture_format = image.texture_descriptor.format;
     let translucent = image_translucent(image);
     let coherence = Coherence::of_asset(image);
-
-    let render_device = world.resource::<RenderDevice>();
     let readback_buffer = create_readback_buffer(
-        render_device,
+        world.resource::<RenderDevice>(),
         size.width,
         size.height,
         texture_format,
         "Image Readback Buffer",
     )?;
-
     Ok(world
         .spawn(Image {
-            handle: handle.clone(),
+            handle,
             readback_buffer,
             texture_format,
             size,
             translucent,
             coherence,
-            holders: 1,
         })
         .id())
 }
 
 /// Starts reading the image at `path`; `extension` names its format when the path does not.
-pub fn load_start(
+fn load_start(
     world: &mut World,
     path: &str,
     extension: Option<&str>,
@@ -434,7 +424,12 @@ pub fn load_start(
         .and_then(|extension| extension.to_str())
         .and_then(ImageFormat::from_extension);
     Ok(match named {
-        Some(_) => server.load(path),
+        Some(_) => server
+            .load_builder()
+            .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+                settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+            })
+            .load(path),
         // a path that does not name its format, as many URLs do not, is read by its content
         None => server.add_async(read(server.clone(), path, None)),
     })
@@ -474,7 +469,7 @@ async fn read(
         CompressedImageFormats::NONE,
         true,
         ImageSampler::Default,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::MAIN_WORLD,
     )
     .map_err(|e| failed(&e))
 }
@@ -483,17 +478,23 @@ pub fn load(
     In((path, extension)): In<(String, Option<String>)>,
     world: &mut World,
 ) -> Result<Entity> {
-    let handle = load_start(world, &path, extension.as_deref())?;
-
-    while let LoadState::Loading = world.get_asset_server().load_state(&handle) {
-        world.run_system_once(handle_internal_asset_events).unwrap();
+    let source = load_start(world, &path, extension.as_deref())?;
+    let entity = spawn_loading(world, source)?;
+    loop {
+        match finish(world, entity) {
+            Ok(true) => return Ok(entity),
+            Ok(false) => world.run_system_once(handle_internal_asset_events).unwrap(),
+            Err(error) => {
+                world.despawn(entity);
+                return Err(error);
+            }
+        }
     }
-    world.run_system_cached_with(from_handle, handle).unwrap()
 }
 
-/// An image whose file is still being read; it has no size until then
+/// An image whose file is still being read into its source; it has no size until then
 #[derive(Component)]
-pub struct Loading;
+pub struct Loading(Handle<bevy::image::Image>);
 
 /// An image whose file could not be read
 #[derive(Component)]
@@ -513,10 +514,11 @@ pub fn request(
     In((path, extension)): In<(String, Option<String>)>,
     world: &mut World,
 ) -> Result<Entity> {
-    let handle = load_start(world, &path, extension.as_deref())?;
-    if let Some(entity) = hold_existing(world, &handle) {
-        return Ok(entity);
-    }
+    let source = load_start(world, &path, extension.as_deref())?;
+    spawn_loading(world, source)
+}
+
+fn spawn_loading(world: &mut World, source: Handle<bevy::image::Image>) -> Result<Entity> {
     let texture_format = TextureFormat::Rgba8UnormSrgb;
     let readback_buffer = create_readback_buffer(
         world.resource::<RenderDevice>(),
@@ -528,7 +530,7 @@ pub fn request(
     Ok(world
         .spawn((
             Image {
-                handle,
+                handle: Handle::default(),
                 readback_buffer,
                 texture_format,
                 size: Extent3d {
@@ -538,61 +540,67 @@ pub fn request(
                 },
                 translucent: false,
                 coherence: Coherence::InSync,
-                holders: 1,
             },
-            Loading,
+            Loading(source),
         ))
         .id())
 }
 
+/// Gives a loading image its own copy of its source once read; false while still reading.
+fn finish(world: &mut World, entity: Entity) -> Result<bool> {
+    let Some(Loading(source)) = world.get::<Loading>(entity) else {
+        return Ok(true);
+    };
+    let source = source.clone();
+    match world.get_asset_server().load_state(&source) {
+        LoadState::Loaded => {}
+        LoadState::Failed(error) => {
+            world
+                .entity_mut(entity)
+                .remove::<Loading>()
+                .insert(LoadFailed);
+            return Err(ProcessingError::ImageLoadError(error.to_string()));
+        }
+        _ => return Ok(false),
+    }
+    let handle = detach(world, &source)?;
+    world.resource_mut::<RecentSources>().0.push(source);
+    let image = world
+        .resource::<Assets<bevy::image::Image>>()
+        .get(&handle)
+        .ok_or(ProcessingError::ImageNotFound)?;
+    let size = image.texture_descriptor.size;
+    let texture_format = image.texture_descriptor.format;
+    let translucent = image_translucent(image);
+    let coherence = Coherence::of_asset(image);
+    let readback_buffer = create_readback_buffer(
+        world.resource::<RenderDevice>(),
+        size.width,
+        size.height,
+        texture_format,
+        "Image Readback Buffer",
+    )?;
+    world.entity_mut(entity).remove::<Loading>().insert(Image {
+        handle,
+        readback_buffer,
+        texture_format,
+        size,
+        translucent,
+        coherence,
+    });
+    Ok(true)
+}
+
 /// Gives each requested image its size and pixels once its file has loaded
-pub fn finish_requests(
-    mut commands: Commands,
-    mut requests: Query<(Entity, &mut Image), With<Loading>>,
-    asset_server: Res<AssetServer>,
-    images: Res<Assets<bevy::image::Image>>,
-    render_device: Res<RenderDevice>,
-) {
-    for (entity, mut p_image) in &mut requests {
-        match asset_server.load_state(&p_image.handle) {
-            LoadState::Loaded => {}
-            // the asset server has already logged why
-            LoadState::Failed(_) => {
-                commands
-                    .entity(entity)
-                    .remove::<Loading>()
-                    .insert(LoadFailed);
-                continue;
-            }
-            _ => continue,
+pub fn finish_requests(world: &mut World) {
+    let requests: Vec<Entity> = world
+        .query_filtered::<Entity, With<Loading>>()
+        .iter(world)
+        .collect();
+    for entity in requests {
+        if let Err(error) = finish(world, entity) {
+            error!("request_image failed: {error}");
         }
-        let Some(image) = images.get(&p_image.handle) else {
-            continue;
-        };
-        let size = image.texture_descriptor.size;
-        let texture_format = image.texture_descriptor.format;
-        match create_readback_buffer(
-            &render_device,
-            size.width,
-            size.height,
-            texture_format,
-            "Image Readback Buffer",
-        ) {
-            Ok(buffer) => p_image.readback_buffer = buffer,
-            Err(err) => {
-                error!("request_image failed: {err}");
-                commands
-                    .entity(entity)
-                    .remove::<Loading>()
-                    .insert(LoadFailed);
-                continue;
-            }
-        }
-        p_image.size = size;
-        p_image.texture_format = texture_format;
-        p_image.translucent = image_translucent(image);
-        p_image.coherence = Coherence::of_asset(image);
-        commands.entity(entity).remove::<Loading>();
     }
 }
 
@@ -1097,47 +1105,23 @@ pub(crate) fn upload_pending(
     }
 }
 
-/// Lets image `entity` be drawn into, re-preparing its texture once if it could not be.
-pub fn ensure_render_target(app: &mut App, entity: Entity) -> Result<()> {
-    let handle = app
-        .world()
+/// An error unless image `entity` can be drawn into.
+pub fn check_drawable(world: &World, entity: Entity) -> Result<()> {
+    let handle = &world
         .get::<Image>(entity)
         .ok_or(ProcessingError::ImageNotFound)?
-        .handle
-        .clone();
-    let descriptor = app
-        .world()
+        .handle;
+    let usage = world
         .resource::<Assets<bevy::image::Image>>()
-        .get(&handle)
+        .get(handle)
         .ok_or(ProcessingError::ImageNotFound)?
         .texture_descriptor
-        .clone();
-    if descriptor.usage.contains(TextureUsages::RENDER_ATTACHMENT) {
-        return Ok(());
+        .usage;
+    if usage.contains(TextureUsages::RENDER_ATTACHMENT) {
+        Ok(())
+    } else {
+        Err(ProcessingError::UnsupportedTextureFormat)
     }
-    let features = app.world().resource::<RenderDevice>().features();
-    if !descriptor
-        .format
-        .guaranteed_format_features(features)
-        .allowed_usages
-        .contains(TextureUsages::RENDER_ATTACHMENT)
-    {
-        return Err(ProcessingError::UnsupportedTextureFormat);
-    }
-    // the texture is re-prepared from the CPU copy, so it must hold the current pixels
-    sync_cpu(app, entity)?;
-    app.world_mut()
-        .resource_mut::<Assets<bevy::image::Image>>()
-        .get_mut(&handle)
-        .ok_or(ProcessingError::ImageNotFound)?
-        .texture_descriptor
-        .usage |= TextureUsages::RENDER_ATTACHMENT;
-    app.world_mut()
-        .get_mut::<Image>(entity)
-        .ok_or(ProcessingError::ImageNotFound)?
-        .coherence = Coherence::InSync;
-    crate::graphics::pump(app);
-    Ok(())
 }
 
 /// Uploads an image's pending CPU writes now, for GPU work that runs outside a frame

@@ -1340,17 +1340,10 @@ pub fn image_load(path: &str, extension: Option<&str>) -> error::Result<Entity> 
 
 #[cfg(target_arch = "wasm32")]
 pub async fn image_load(path: &str, extension: Option<&str>) -> error::Result<Entity> {
-    use bevy::prelude::{Handle, Image};
-
-    let handle: Handle<Image> = app_mut(|app| image::load_start(app.world_mut(), path, extension))?;
+    let entity = image_request(path, extension)?;
 
     // poll until loaded, yielding to event loop
-    loop {
-        let is_loaded = app_mut(|app| Ok(image::is_loaded(app.world(), &handle)))?;
-        if is_loaded {
-            break;
-        }
-
+    while app_mut(|app| image::load_status(app.world(), entity))? == image::LoadStatus::Loading {
         // yield to let fetch complete
         wasm_bindgen_futures::JsFuture::from(js_sys::Promise::new(&mut |resolve, _| {
             web_sys::window()
@@ -1367,12 +1360,10 @@ pub async fn image_load(path: &str, extension: Option<&str>) -> error::Result<En
             Ok(())
         })?;
     }
-
-    app_mut(|app| {
-        app.world_mut()
-            .run_system_cached_with(image::from_handle, handle)
-            .unwrap()
-    })
+    if app_mut(|app| image::load_status(app.world(), entity))? == image::LoadStatus::Failed {
+        return Err(error::ProcessingError::ImageLoadError(path.to_string()));
+    }
+    Ok(entity)
 }
 
 /// Start loading an image and return it at once; its size is 0 until the file is read.
@@ -1467,7 +1458,7 @@ pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error
                 return Ok(());
             }
         }
-        image::ensure_render_target(app, dst)?;
+        image::check_drawable(app.world(), dst)?;
         if !src_is_graphics {
             let (src_handle, dst_handle) = (handle(app, src)?, handle(app, dst)?);
             let gpu = app
@@ -1674,9 +1665,6 @@ pub fn image_set_sampler(entity: Entity, filter: u8, wrap_x: u8, wrap_y: u8) -> 
 /// Destroy an existing image and free its resources.
 pub fn image_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        if !image::release(app.world_mut(), entity)? {
-            return Ok(());
-        }
         destroy::request(app.world_mut(), entity, move |world| {
             world
                 .run_system_cached_with(image::destroy, entity)

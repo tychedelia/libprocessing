@@ -1,4 +1,4 @@
-"""One image file loaded twice, its pixels replaced through each in turn between draws: the logo, then red, then blue."""
+"""One image file loaded twice, each image's pixels replaced in turn between draws of the first: the logo, the logo, then blue."""
 from processing_py import *
 
 first = None

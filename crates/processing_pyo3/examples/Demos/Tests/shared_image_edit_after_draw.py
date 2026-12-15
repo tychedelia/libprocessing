@@ -1,4 +1,4 @@
-"""One image file loaded twice, edited through the second after drawing the first: the logo, then the logo with a red square."""
+"""One image file loaded twice gives two independent images: editing the second leaves the first, so both panels show the logo."""
 from processing_py import *
 
 first = None
