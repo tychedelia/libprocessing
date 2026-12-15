@@ -1168,23 +1168,16 @@ pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
         .resource::<Assets<bevy::image::Image>>()
         .get(&p_image.handle)
         .is_some_and(|image| image.data.is_some());
-    if has_cpu && p_image.coherence != Coherence::GpuAhead {
+    let current = has_cpu && p_image.coherence != Coherence::GpuAhead;
+    if crate::uses::queued_write(app, entity)? {
+        crate::graphics::pump(app);
+    } else if current {
         return Ok(());
     }
-    crate::compute_camera::settle(app, entity);
     let texture = gpu_texture(app, entity)?;
     app.world_mut()
         .run_system_cached_with(readback, (entity, texture))
         .unwrap()
-}
-
-/// After a compute dispatch, every storage-bound image may hold new pixels
-pub fn invalidate_rw(mut p_images: Query<&mut Image>) {
-    for mut p_image in &mut p_images {
-        if p_image.bound_rw && p_image.coherence != Coherence::GpuAhead {
-            p_image.coherence = Coherence::GpuAhead;
-        }
-    }
 }
 
 /// Marks an image whose texture the GPU just wrote

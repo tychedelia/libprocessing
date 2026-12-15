@@ -81,6 +81,10 @@ impl PendingCompute {
     pub fn contains(&self, entity: Entity) -> bool {
         self.0.contains(&entity)
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.0.iter().copied()
+    }
 }
 
 #[derive(Resource, Default)]

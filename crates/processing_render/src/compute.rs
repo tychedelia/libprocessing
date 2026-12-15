@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use bevy::asset::{AssetId, RenderAssetUsages};
+use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshVertexAttribute;
 use bevy::{
@@ -32,7 +32,7 @@ pub struct ComputePlugin;
 
 impl Plugin for ComputePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Last, invalidate_rw_buffers);
+        app.add_systems(Last, invalidate_written);
     }
 }
 
@@ -199,10 +199,31 @@ pub fn read_buffer_gpu(
     Ok(bytes)
 }
 
-pub fn invalidate_rw_buffers(mut buffers: Query<&mut Buffer>) {
-    for mut buf in &mut buffers {
-        if buf.bound_rw && buf.synced {
-            buf.synced = false;
+/// Marks the CPU copies of what the update's queued work may have written as stale.
+pub fn invalidate_written(world: &mut World) {
+    let mut written: Vec<Entity> = world.resource::<crate::uses::QueuedUses>().iter().collect();
+    written.extend(
+        world
+            .resource::<crate::compute_camera::PendingCompute>()
+            .iter(),
+    );
+    invalidate(world, &written);
+}
+
+/// Marks the CPU copies of `entities` that bindings may write as stale.
+pub fn invalidate(world: &mut World, entities: &[Entity]) {
+    for &entity in entities {
+        if let Some(mut buffer) = world.get_mut::<Buffer>(entity)
+            && buffer.bound_rw
+            && buffer.synced
+        {
+            buffer.synced = false;
+        }
+        if let Some(mut image) = world.get_mut::<crate::image::Image>(entity)
+            && image.bound_rw
+            && image.coherence != crate::image::Coherence::GpuAhead
+        {
+            image.coherence = crate::image::Coherence::GpuAhead;
         }
     }
 }
@@ -221,11 +242,11 @@ pub enum MeshBindingRef {
 #[derive(Clone)]
 pub enum ResolvedMeshBinding {
     Attribute {
-        mesh_id: AssetId<Mesh>,
+        mesh: Handle<Mesh>,
         attribute: MeshVertexAttribute,
     },
     Index {
-        mesh_id: AssetId<Mesh>,
+        mesh: Handle<Mesh>,
     },
 }
 
@@ -511,7 +532,8 @@ fn resolve_mesh_binding(
     mesh_allocator: &MeshAllocator,
 ) -> ProcessingResult<bevy::render::render_resource::Buffer> {
     match resolved {
-        ResolvedMeshBinding::Attribute { mesh_id, attribute } => {
+        ResolvedMeshBinding::Attribute { mesh, attribute } => {
+            let mesh_id = &mesh.id();
             let render_mesh = render_meshes
                 .get(*mesh_id)
                 .ok_or(ProcessingError::GeometryNotFound)?;
@@ -535,7 +557,8 @@ fn resolve_mesh_binding(
                 })?;
             Ok(slice.buffer.clone())
         }
-        ResolvedMeshBinding::Index { mesh_id } => {
+        ResolvedMeshBinding::Index { mesh } => {
+            let mesh_id = &mesh.id();
             let slice = mesh_allocator.mesh_index_slice(mesh_id).ok_or_else(|| {
                 ProcessingError::InvalidArgument(
                     "mesh has no index buffer or it is not yet allocated".to_string(),
@@ -561,7 +584,7 @@ pub fn resolve_mesh_bindings(
                     .get::<Attribute>(*attribute)
                     .ok_or(ProcessingError::InvalidEntity)?;
                 ResolvedMeshBinding::Attribute {
-                    mesh_id: g.handle.id(),
+                    mesh: g.handle.clone(),
                     attribute: a.inner,
                 }
             }
@@ -570,7 +593,7 @@ pub fn resolve_mesh_bindings(
                     .get::<Geometry>(*geom)
                     .ok_or(ProcessingError::GeometryNotFound)?;
                 ResolvedMeshBinding::Index {
-                    mesh_id: g.handle.id(),
+                    mesh: g.handle.clone(),
                 }
             }
         };

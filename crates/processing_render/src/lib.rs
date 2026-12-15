@@ -2853,10 +2853,11 @@ fn ensure_buffer_synced(app: &mut App, entity: Entity) -> error::Result<()> {
         .get::<compute::Buffer>(entity)
         .ok_or(error::ProcessingError::BufferNotFound)?
         .synced;
-    if synced {
+    if uses::queued_write(app, entity)? {
+        graphics::pump(app);
+    } else if synced {
         return Ok(());
     }
-    compute_camera::settle(app, entity);
     let (handle, readback_buffer, size, synced) = {
         let buf = app
             .world()
@@ -3114,13 +3115,9 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .run_system_cached_with(compute::dispatch, kernel)
                 .unwrap()?;
         }
-        // The kernel may have written its read-write buffers, so their assets are no longer synced.
-        app.world_mut()
-            .run_system_cached(compute::invalidate_rw_buffers)
-            .unwrap();
-        app.world_mut()
-            .run_system_cached(image::invalidate_rw)
-            .unwrap();
+        if !queued {
+            compute::invalidate(app.world_mut(), &placement.touches);
+        }
         Ok(())
     })
 }

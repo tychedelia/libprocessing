@@ -14,6 +14,40 @@ impl QueuedUses {
     pub fn contains(&self, entity: Entity) -> bool {
         self.0.contains(&entity)
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+/// `entity` and the buffers it stands for when bound.
+pub(crate) fn expand(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
+    f(entity);
+    if let Some(grid) = world.get::<crate::particles::grid::Grid>(entity) {
+        f(grid.offsets);
+        f(grid.cursor);
+        f(grid.sorted);
+    }
+}
+
+/// Whether `entity` is bound where it can be written.
+fn writable(world: &World, entity: Entity) -> bool {
+    world
+        .get::<crate::compute::Buffer>(entity)
+        .is_some_and(|buffer| buffer.bound_rw)
+        || world
+            .get::<crate::image::Image>(entity)
+            .is_some_and(|image| image.bound_rw)
+}
+
+/// Closes recorded draws using `entity` and says whether queued work may write it.
+pub fn queued_write(app: &mut App, entity: Entity) -> Result<bool> {
+    let used = queued_use(app, entity)?;
+    let world = app.world();
+    Ok(world
+        .resource::<crate::compute_camera::PendingCompute>()
+        .contains(entity)
+        || (used && writable(world, entity)))
 }
 
 /// The entities a material reads besides its own asset, by uniform name.
@@ -58,7 +92,9 @@ impl MaterialBindings {
 /// The entities a draw referring to `entity` reads besides `entity` itself.
 fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
     if let Some(bindings) = world.get::<MaterialBindings>(entity) {
-        bindings.entities().for_each(&mut f);
+        for bound in bindings.entities() {
+            expand(world, bound, &mut f);
+        }
     }
     if let Some(particles) = world.get::<crate::particles::Particles>(entity) {
         particles.buffers.values().copied().for_each(&mut f);
@@ -133,10 +169,12 @@ pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>) {
 
 /// Adds what a queued shader pass of `shader` samples at render to the queued uses.
 pub(crate) fn queue_bindings(world: &mut World, shader: Entity) {
-    let reads: Vec<Entity> = world
-        .get::<MaterialBindings>(shader)
-        .map(|bindings| bindings.entities().collect())
-        .unwrap_or_default();
+    let mut reads = Vec::new();
+    if let Some(bindings) = world.get::<MaterialBindings>(shader) {
+        for bound in bindings.entities() {
+            expand(world, bound, |entity| reads.push(entity));
+        }
+    }
     world.resource_mut::<QueuedUses>().0.extend(reads);
 }
 
@@ -272,10 +310,12 @@ pub struct KernelPlacement {
 /// Closes the recorded commands that use what `shader` binds and decides where its dispatch runs.
 pub fn kernel_placement(app: &mut App, shader: Entity) -> Result<KernelPlacement> {
     let world = app.world();
-    let mut touches: Vec<Entity> = world
-        .get::<MaterialBindings>(shader)
-        .map(|bindings| bindings.entities().collect())
-        .unwrap_or_default();
+    let mut touches = Vec::new();
+    if let Some(bindings) = world.get::<MaterialBindings>(shader) {
+        for bound in bindings.entities() {
+            expand(world, bound, |entity| touches.push(entity));
+        }
+    }
     if let Some(compute) = world.get::<crate::compute::Compute>(shader) {
         touches.extend(compute.mesh_bindings.values().map(|binding| match binding {
             crate::compute::MeshBindingRef::Attribute { geom, .. }
