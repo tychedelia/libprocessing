@@ -917,6 +917,7 @@ impl QueueOrder {
 
 /// Renders the queued graphics.
 pub fn pump(app: &mut App) {
+    crate::compute_camera::stage_open_writes(app.world_mut());
     app.update();
     crate::uses::rendered(app.world_mut());
     crate::compute_camera::rendered(app.world_mut());

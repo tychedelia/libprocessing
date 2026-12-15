@@ -4,18 +4,28 @@ use bevy::{
         CameraOutputMode, ClearColorConfig, ImageRenderTarget, RenderTarget,
         visibility::RenderLayers,
     },
-    ecs::{entity::EntityHashSet, schedule::ScheduleLabel},
+    ecs::{
+        entity::{EntityHashMap, EntityHashSet},
+        schedule::ScheduleLabel,
+    },
+    math::URect,
     prelude::*,
     render::{
         RenderApp,
         camera::CameraRenderGraph,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
-        render_resource::{TextureFormat, TextureUsages},
-        renderer::{RenderContext, ViewQuery},
+        render_asset::RenderAssets,
+        render_resource::{
+            Buffer as WgpuBuffer, BufferInitDescriptor, BufferUsages, Extent3d, Origin3d,
+            TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureFormat,
+            TextureUsages,
+        },
+        renderer::{RenderContext, RenderDevice, ViewQuery},
+        storage::{GpuShaderBuffer, ShaderBuffer},
+        texture::GpuImage,
         view::Msaa,
     },
 };
-use processing_core::error::Result;
 
 use crate::{compute::KernelDispatch, graphics::Queued};
 
@@ -25,6 +35,7 @@ impl Plugin for ComputeCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ComputeCameras>()
             .init_resource::<PendingCompute>()
+            .init_resource::<OpenWrites>()
             .add_plugins(ExtractComponentPlugin::<QueuedCompute>::default());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -40,7 +51,21 @@ pub struct ComputeGraph;
 
 #[derive(Clone)]
 pub enum ComputeWork {
-    Kernel(KernelDispatch),
+    Kernel(Box<KernelDispatch>),
+    /// A CPU write whose data is staged when the update starts.
+    Open,
+    CopyBuffer {
+        staging: WgpuBuffer,
+        target: Handle<ShaderBuffer>,
+        /// Staging offset, buffer offset, size.
+        copies: Vec<(u64, u64, u64)>,
+    },
+    CopyTexture {
+        staging: WgpuBuffer,
+        bytes_per_row: u32,
+        target: Handle<bevy::image::Image>,
+        rect: URect,
+    },
 }
 
 /// The work a compute camera runs, in the order it was issued.
@@ -124,18 +149,255 @@ fn camera(world: &mut World) -> Entity {
     camera
 }
 
-/// Runs `kernel` after everything queued so far, in the next update.
-pub fn queue_kernel(app: &mut App, kernel: KernelDispatch, touches: &[Entity]) -> Result<()> {
-    let world = app.world_mut();
+fn queue(world: &mut World, work: ComputeWork, touches: &[Entity]) {
     let camera = camera(world);
     if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
-        queued.0.push(ComputeWork::Kernel(kernel));
+        queued.0.push(work);
     }
     world
         .resource_mut::<PendingCompute>()
         .0
         .extend(touches.iter().copied());
-    Ok(())
+}
+
+/// Runs `kernel` after everything queued so far, in the next update.
+pub fn queue_kernel(app: &mut App, kernel: KernelDispatch, touches: &[Entity]) {
+    queue(
+        app.world_mut(),
+        ComputeWork::Kernel(Box::new(kernel)),
+        touches,
+    );
+}
+
+fn staging(world: &World, contents: &[u8]) -> WgpuBuffer {
+    world
+        .resource::<RenderDevice>()
+        .create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("compute_camera_staging"),
+            contents,
+            usage: BufferUsages::COPY_SRC,
+        })
+}
+
+enum OpenWrite {
+    /// Bytes of the buffer's CPU copy.
+    Mirrored {
+        target: Handle<ShaderBuffer>,
+        start: u64,
+        end: u64,
+    },
+    /// Writes to a buffer whose CPU copy is stale.
+    Chunks {
+        target: Handle<ShaderBuffer>,
+        chunks: Vec<(u64, Vec<u8>)>,
+    },
+    /// A rect of the image's CPU copy.
+    Image {
+        target: Handle<bevy::image::Image>,
+        rect: URect,
+    },
+}
+
+/// CPU writes queued as copies that later writes to the same target can still join, by the camera
+/// and position they hold.
+#[derive(Resource, Default)]
+struct OpenWrites(EntityHashMap<(Entity, usize, OpenWrite)>);
+
+/// Whether a write to `entity` can join its open write: nothing has been queued after it.
+fn joinable(world: &World, entity: Entity) -> bool {
+    let Some(&(camera, index, _)) = world.resource::<OpenWrites>().0.get(&entity) else {
+        return false;
+    };
+    let order = world.resource::<crate::graphics::QueueOrder>().current();
+    world.resource::<ComputeCameras>().open == Some((camera, order))
+        && world
+            .get::<QueuedCompute>(camera)
+            .is_some_and(|queued| queued.0.len() == index + 1)
+}
+
+/// Call before the CPU copy of `entity` changes: an open write that the change can't join is staged
+/// from the copy as it is now.
+pub fn seal(app: &mut App, entity: Entity) {
+    let world = app.world_mut();
+    if joinable(world, entity) {
+        return;
+    }
+    if let Some(&(camera, index, _)) = world.resource::<OpenWrites>().0.get(&entity) {
+        stage(world, camera, index, entity);
+    }
+}
+
+fn open_write(world: &mut World, entity: Entity, write: OpenWrite) {
+    debug_assert!(!world.resource::<OpenWrites>().0.contains_key(&entity));
+    let camera = camera(world);
+    let index = world
+        .get::<QueuedCompute>(camera)
+        .map_or(0, |queued| queued.0.len());
+    queue(world, ComputeWork::Open, &[entity]);
+    world
+        .resource_mut::<OpenWrites>()
+        .0
+        .insert(entity, (camera, index, write));
+}
+
+/// Writes `data` into the buffer `entity` at `offset` after everything queued so far. `mirrored`
+/// when the buffer's CPU copy holds `data`, written after `seal`.
+pub fn queue_buffer_write(
+    app: &mut App,
+    entity: Entity,
+    target: Handle<ShaderBuffer>,
+    offset: u64,
+    data: Vec<u8>,
+    mirrored: bool,
+) {
+    let world = app.world_mut();
+    let end = offset + data.len() as u64;
+    if joinable(world, entity) {
+        let mut writes = world.resource_mut::<OpenWrites>();
+        let joined = match writes.0.get_mut(&entity) {
+            Some((
+                _,
+                _,
+                OpenWrite::Mirrored {
+                    start: s, end: e, ..
+                },
+            )) if mirrored => {
+                *s = (*s).min(offset);
+                *e = (*e).max(end);
+                true
+            }
+            Some((_, _, OpenWrite::Chunks { chunks, .. })) if !mirrored => {
+                chunks.push((offset, data.clone()));
+                true
+            }
+            _ => false,
+        };
+        if joined {
+            return;
+        }
+    }
+    let write = if mirrored {
+        OpenWrite::Mirrored {
+            target,
+            start: offset,
+            end,
+        }
+    } else {
+        OpenWrite::Chunks {
+            target,
+            chunks: vec![(offset, data)],
+        }
+    };
+    open_write(world, entity, write);
+}
+
+/// Writes `rect` of the image `entity`'s CPU copy, written after `seal`, to its texture after
+/// everything queued so far.
+pub fn queue_image_write(
+    app: &mut App,
+    entity: Entity,
+    target: Handle<bevy::image::Image>,
+    rect: URect,
+) {
+    let world = app.world_mut();
+    if joinable(world, entity)
+        && let Some((_, _, OpenWrite::Image { rect: open, .. })) =
+            world.resource_mut::<OpenWrites>().0.get_mut(&entity)
+    {
+        *open = open.union(rect);
+        return;
+    }
+    open_write(world, entity, OpenWrite::Image { target, rect });
+}
+
+/// Turns the open write of `entity` into a copy from what it wrote.
+fn stage(world: &mut World, camera: Entity, index: usize, entity: Entity) {
+    let Some((_, _, write)) = world.resource_mut::<OpenWrites>().0.remove(&entity) else {
+        return;
+    };
+    let work = match staged(world, write) {
+        Ok(work) => work,
+        Err(error) => {
+            warn!("CPU write dropped: {error}");
+            return;
+        }
+    };
+    if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera)
+        && let Some(slot) = queued.0.get_mut(index)
+    {
+        *slot = work;
+    }
+}
+
+fn staged(world: &World, write: OpenWrite) -> processing_core::error::Result<ComputeWork> {
+    use processing_core::error::ProcessingError;
+    Ok(match write {
+        OpenWrite::Mirrored { target, start, end } => {
+            let asset = world
+                .resource::<Assets<ShaderBuffer>>()
+                .get(&target)
+                .ok_or(ProcessingError::BufferNotFound)?;
+            let bytes = crate::compute::shader_buffer_bytes(asset)
+                .ok_or(ProcessingError::BufferNotFound)?;
+            ComputeWork::CopyBuffer {
+                staging: staging(world, &bytes[start as usize..end as usize]),
+                target,
+                copies: vec![(0, start, end - start)],
+            }
+        }
+        OpenWrite::Chunks { target, chunks } => {
+            let mut contents = Vec::new();
+            let mut copies = Vec::with_capacity(chunks.len());
+            for (offset, data) in chunks {
+                copies.push((contents.len() as u64, offset, data.len() as u64));
+                contents.extend_from_slice(&data);
+            }
+            ComputeWork::CopyBuffer {
+                staging: staging(world, &contents),
+                target,
+                copies,
+            }
+        }
+        OpenWrite::Image { target, rect } => {
+            let image = world
+                .resource::<Assets<bevy::image::Image>>()
+                .get(&target)
+                .ok_or(ProcessingError::ImageNotFound)?;
+            let data = image
+                .data
+                .as_deref()
+                .ok_or(ProcessingError::ImageNotFound)?;
+            let px_size = crate::image::pixel_size(image.texture_descriptor.format)?;
+            let stride = image.texture_descriptor.size.width as usize * px_size;
+            let row = rect.width() as usize * px_size;
+            let bytes_per_row = RenderDevice::align_copy_bytes_per_row(row);
+            let mut contents = vec![0u8; bytes_per_row * rect.height() as usize];
+            for y in 0..rect.height() as usize {
+                let src = (rect.min.y as usize + y) * stride + rect.min.x as usize * px_size;
+                contents[y * bytes_per_row..y * bytes_per_row + row]
+                    .copy_from_slice(&data[src..src + row]);
+            }
+            ComputeWork::CopyTexture {
+                staging: staging(world, &contents),
+                bytes_per_row: bytes_per_row as u32,
+                target,
+                rect,
+            }
+        }
+    })
+}
+
+/// Stages every open write, before an update renders them.
+pub(crate) fn stage_open_writes(world: &mut World) {
+    let open: Vec<(Entity, Entity, usize)> = world
+        .resource::<OpenWrites>()
+        .0
+        .iter()
+        .map(|(&entity, &(camera, index, _))| (entity, camera, index))
+        .collect();
+    for (entity, camera, index) in open {
+        stage(world, camera, index, entity);
+    }
 }
 
 /// Renders queued compute work that uses `entity`, so the CPU can read what it wrote.
@@ -149,13 +411,21 @@ pub fn settle(app: &mut App, entity: Entity) {
 pub(crate) fn rendered(world: &mut World) {
     world.resource_mut::<PendingCompute>().0.clear();
     let mut cameras = world.resource_mut::<ComputeCameras>();
+    let used: Vec<Entity> = cameras.pool[..cameras.used].to_vec();
     cameras.used = 0;
     cameras.open = None;
+    for camera in used {
+        if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
+            queued.0.clear();
+        }
+    }
 }
 
 fn run_compute(
     view: ViewQuery<&QueuedCompute>,
     params: crate::compute::KernelParams,
+    gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
     mut render_context: RenderContext,
 ) {
     let QueuedCompute(work) = view.into_inner();
@@ -169,6 +439,56 @@ fn run_compute(
                 if let Err(error) = params.encode(kernel, encoder) {
                     warn!("compute kernel failed: {error}");
                 }
+            }
+            ComputeWork::Open => warn!("CPU write dropped: it was never staged"),
+            ComputeWork::CopyBuffer {
+                staging,
+                target,
+                copies,
+            } => {
+                let Some(gpu_buffer) = gpu_buffers.get(target) else {
+                    warn!("buffer write dropped: the buffer is not on the GPU");
+                    continue;
+                };
+                for &(from, to, size) in copies {
+                    encoder.copy_buffer_to_buffer(staging, from, &gpu_buffer.buffer, to, size);
+                }
+            }
+            ComputeWork::CopyTexture {
+                staging,
+                bytes_per_row,
+                target,
+                rect,
+            } => {
+                let Some(gpu_image) = gpu_images.get(target) else {
+                    warn!("image write dropped: the image is not on the GPU");
+                    continue;
+                };
+                encoder.copy_buffer_to_texture(
+                    TexelCopyBufferInfo {
+                        buffer: staging,
+                        layout: TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(*bytes_per_row),
+                            rows_per_image: None,
+                        },
+                    },
+                    TexelCopyTextureInfo {
+                        texture: &gpu_image.texture,
+                        mip_level: 0,
+                        origin: Origin3d {
+                            x: rect.min.x,
+                            y: rect.min.y,
+                            z: 0,
+                        },
+                        aspect: Default::default(),
+                    },
+                    Extent3d {
+                        width: rect.width(),
+                        height: rect.height(),
+                        depth_or_array_layers: 1,
+                    },
+                );
             }
         }
     }

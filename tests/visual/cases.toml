@@ -242,3 +242,9 @@ frame = 3
 name = "py_particles_kernel_after_draw"
 python = "Demos/Tests/particles_kernel_after_draw.py"
 frame = 3
+
+# pixels and buffer elements set one at a time between draws in a frame: red, then a blue band, then a green band too; flat points then every other column raised
+[[case]]
+name = "py_set_after_draw"
+python = "Demos/Tests/set_after_draw.py"
+frame = 3

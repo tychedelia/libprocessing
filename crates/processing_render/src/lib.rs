@@ -1543,8 +1543,8 @@ pub fn image_readback(entity: Entity) -> error::Result<Vec<LinearRgba>> {
 /// Replace every pixel of an image.
 pub fn image_update(entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
+        let ordered = image::before_cpu_write(app, entity)?;
         let world = app.world_mut();
         let size = world
             .get::<image::Image>(entity)
@@ -1555,6 +1555,9 @@ pub fn image_update(entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> 
             .get_mut::<image::Image>(entity)
             .ok_or(error::ProcessingError::ImageNotFound)?
             .translucent = pixels.iter().any(|p| p.alpha < 1.0);
+        if ordered {
+            image::queue_cpu_writes(app, entity)?;
+        }
         Ok(())
     })
 }
@@ -1563,8 +1566,8 @@ pub fn image_update(entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> 
 /// format.
 pub fn image_update_raw(entity: Entity, data: &[u8]) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
+        let ordered = image::before_cpu_write(app, entity)?;
         let world = app.world_mut();
         image::cpu_write(world, entity, data.to_vec())?;
         let mut p_image = world
@@ -1573,6 +1576,9 @@ pub fn image_update_raw(entity: Entity, data: &[u8]) -> error::Result<()> {
         let (size, texture_format) = (p_image.size, p_image.texture_format);
         p_image.translucent =
             image::has_translucent_pixels(data, texture_format, size.width, size.height);
+        if ordered {
+            image::queue_cpu_writes(app, entity)?;
+        }
         Ok(())
     })
 }
@@ -1587,9 +1593,9 @@ pub fn image_update_region(
     pixels: &[LinearRgba],
 ) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         image::sync_cpu(app, entity)?;
+        let ordered = image::before_cpu_write(app, entity)?;
         let world = app.world_mut();
         image::cpu_write_region(world, entity, x, y, width, height, pixels)?;
         if pixels.iter().any(|p| p.alpha < 1.0) {
@@ -1597,6 +1603,9 @@ pub fn image_update_region(
                 .get_mut::<image::Image>(entity)
                 .ok_or(error::ProcessingError::ImageNotFound)?
                 .translucent = true;
+        }
+        if ordered {
+            image::queue_cpu_writes(app, entity)?;
         }
         Ok(())
     })
@@ -2792,6 +2801,14 @@ pub fn buffer_write_element(entity: Entity, offset: u64, data: Vec<u8>) -> error
 }
 
 fn ensure_buffer_synced(app: &mut App, entity: Entity) -> error::Result<()> {
+    let synced = app
+        .world()
+        .get::<compute::Buffer>(entity)
+        .ok_or(error::ProcessingError::BufferNotFound)?
+        .synced;
+    if synced {
+        return Ok(());
+    }
     compute_camera::settle(app, entity);
     let (handle, readback_buffer, size, synced) = {
         let buf = app
@@ -2844,7 +2861,6 @@ fn buffer_write_range(
     exact_size: bool,
 ) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
         let (handle, size) = {
             let buf = app
                 .world()
@@ -2867,6 +2883,35 @@ fn buffer_write_range(
                 "buffer write out of bounds: offset {offset} + len {} > size {size}",
                 data.len()
             )));
+        }
+        if uses::queued_use(app, entity)? {
+            let on_gpu = app
+                .sub_app(bevy::render::RenderApp)
+                .world()
+                .resource::<bevy::render::render_asset::RenderAssets<
+                    bevy::render::storage::GpuShaderBuffer,
+                >>()
+                .get(&handle)
+                .is_some();
+            if on_gpu && offset.is_multiple_of(4) && data.len().is_multiple_of(4) {
+                let synced = app
+                    .world()
+                    .get::<compute::Buffer>(entity)
+                    .ok_or(error::ProcessingError::BufferNotFound)?
+                    .synced;
+                compute_camera::seal(app, entity);
+                if synced {
+                    app.world_mut()
+                        .run_system_cached_with(
+                            compute::write_buffer_asset,
+                            ((handle.clone(), offset, data.clone()), false),
+                        )
+                        .unwrap()?;
+                }
+                compute_camera::queue_buffer_write(app, entity, handle, offset, data, synced);
+                return Ok(());
+            }
+            graphics::pump(app);
         }
         let write = (handle, offset, data);
         let on_gpu = app
@@ -3010,7 +3055,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
             result => result?,
         }
         if queued {
-            compute_camera::queue_kernel(app, kernel, &placement.touches)?;
+            compute_camera::queue_kernel(app, kernel, &placement.touches);
         } else {
             // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;

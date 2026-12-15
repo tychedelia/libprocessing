@@ -1120,9 +1120,54 @@ pub fn flush_uploads(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Call before a CPU write to `entity`: true if queued work uses it, so the write has to go to the
+/// GPU after that work through `queue_cpu_writes`.
+pub fn before_cpu_write(app: &mut App, entity: Entity) -> Result<bool> {
+    if !crate::uses::queued_use(app, entity)? {
+        return Ok(false);
+    }
+    let handle = app
+        .world()
+        .get::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .handle
+        .clone();
+    let prepared = app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<RenderAssets<GpuImage>>()
+        .get(&handle)
+        .is_some();
+    if !prepared {
+        crate::graphics::pump(app);
+        return Ok(false);
+    }
+    // writes made before the queued work used the image belong ahead of it
+    sync_gpu(app, entity)?;
+    crate::compute_camera::seal(app, entity);
+    Ok(true)
+}
+
+/// Sends an image's pending CPU writes to the GPU after everything queued so far.
+pub fn queue_cpu_writes(app: &mut App, entity: Entity) -> Result<()> {
+    let p_image = app
+        .world()
+        .get::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?;
+    let Coherence::CpuAhead(rect) = p_image.coherence else {
+        return Ok(());
+    };
+    let handle = p_image.handle.clone();
+    crate::compute_camera::queue_image_write(app, entity, handle, rect);
+    app.world_mut()
+        .get_mut::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .coherence = Coherence::InSync;
+    Ok(())
+}
+
 /// Reads GPU-written pixels back into the CPU copy, so CPU reads and writes see them
 pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
-    crate::compute_camera::settle(app, entity);
     let world = app.world();
     let p_image = world
         .get::<Image>(entity)
@@ -1134,6 +1179,7 @@ pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
     if has_cpu && p_image.coherence != Coherence::GpuAhead {
         return Ok(());
     }
+    crate::compute_camera::settle(app, entity);
     let texture = gpu_texture(app, entity)?;
     app.world_mut()
         .run_system_cached_with(readback, (entity, texture))

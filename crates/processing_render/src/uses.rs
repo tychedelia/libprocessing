@@ -160,6 +160,14 @@ pub fn close_graphics_users(app: &mut App, graphics: Entity) -> Result<()> {
 
 /// Call before changing `entity` on the CPU: draws issued so far keep what it is now.
 pub fn touch(app: &mut App, entity: Entity) -> Result<()> {
+    if queued_use(app, entity)? {
+        crate::graphics::pump(app);
+    }
+    Ok(())
+}
+
+/// Closes the recorded commands that use `entity` and says whether queued work still uses it.
+pub fn queued_use(app: &mut App, entity: Entity) -> Result<bool> {
     close_users(app, entity, None)?;
     let surface = app
         .world()
@@ -172,10 +180,7 @@ pub fn touch(app: &mut App, entity: Entity) -> Result<()> {
     let queued = world.resource::<QueuedUses>();
     let pending = world.resource::<crate::compute_camera::PendingCompute>();
     let used = |entity: Entity| queued.contains(entity) || pending.contains(entity);
-    if used(entity) || surface.is_some_and(used) {
-        crate::graphics::pump(app);
-    }
-    Ok(())
+    Ok(used(entity) || surface.is_some_and(used))
 }
 
 /// Where a kernel dispatched now has to run.
