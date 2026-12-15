@@ -991,6 +991,8 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         pump(app);
     }
     let world = app.world_mut();
+    let mut carried = Vec::new();
+    crate::uses::state_reads(world, entity, |read| carried.push(read));
     let index = queued_segments(world, entity)?;
     let segment = segment(world, entity, index);
     sync_segment(world, entity, segment);
@@ -1015,7 +1017,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         .remove::<(Flush, FlushInto)>()
         .insert(Queued);
     world.entity_mut(segment).insert(Queued);
-    crate::uses::queue(world, entity);
+    crate::uses::queue(world, entity, carried);
     Ok(())
 }
 

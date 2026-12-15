@@ -2307,6 +2307,7 @@ fn material_set_particles_buffer(
     type DefaultMat = ExtendedMaterial<StandardMaterial, ProcessingMaterial>;
 
     app_mut(|app| {
+        material::before_edit(app, entity)?;
         let buffer_handle = app
             .world()
             .get::<compute::Buffer>(buffer_entity)
@@ -2394,7 +2395,7 @@ pub fn material_set(
     value: shader_value::ShaderValue,
 ) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         let name = name.into();
         if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
             material
@@ -2412,7 +2413,7 @@ pub fn material_set(
 /// Discards a material's fragments with alpha below `cutoff`; `None` keeps them all.
 pub fn material_set_mask(entity: Entity, cutoff: Option<f32>) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_mask, (entity, cutoff))
             .unwrap()
@@ -2421,7 +2422,7 @@ pub fn material_set_mask(entity: Entity, cutoff: Option<f32>) -> error::Result<(
 
 pub fn material_set_double_sided(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_double_sided, (entity, value))
             .unwrap()
@@ -2430,7 +2431,7 @@ pub fn material_set_double_sided(entity: Entity, value: bool) -> error::Result<(
 
 pub fn material_set_unlit(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_unlit, (entity, value))
             .unwrap()
@@ -2439,7 +2440,7 @@ pub fn material_set_unlit(entity: Entity, value: bool) -> error::Result<()> {
 
 pub fn material_set_depth_write(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_depth_write, (entity, value))
             .unwrap()
@@ -2448,7 +2449,7 @@ pub fn material_set_depth_write(entity: Entity, value: bool) -> error::Result<()
 
 pub fn material_set_depth_test(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_depth_test, (entity, value))
             .unwrap()
@@ -2461,7 +2462,7 @@ pub fn material_set_blend_mode(
     blend: Option<render::command::Blend>,
 ) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        material::before_edit(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_blend_mode, (entity, blend))
             .unwrap()

@@ -62,21 +62,46 @@ fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
     }
 }
 
-fn refers_to(world: &World, buffer: &CommandBuffer, entity: Entity) -> bool {
-    buffer.references.contains_key(&entity)
-        || buffer.references.keys().any(|&referenced| {
-            let mut found = false;
-            read_through(world, referenced, |read| found |= read == entity);
-            found
-        })
+/// What the style `graphics` carries into its next commands reads at render, though no command
+/// names it.
+pub(crate) fn state_reads(world: &World, graphics: Entity, mut f: impl FnMut(Entity)) {
+    let Some(state) = world.get::<crate::render::RenderState>(graphics) else {
+        return;
+    };
+    for style in state.style.all() {
+        if let crate::render::material::MaterialKey::Custom { entity, .. } = style.material_key {
+            f(entity);
+            read_through(world, entity, &mut f);
+        }
+        if let crate::render::style::Fill::Buffer(entity) = style.fill {
+            f(entity);
+        }
+        if let Some(entity) = style.texture {
+            f(entity);
+        }
+    }
 }
 
-/// Adds what `graphics`' closed commands read at render to the queued uses.
-pub(crate) fn queue(world: &mut World, graphics: Entity) {
+/// Whether the commands `graphics` has recorded read `entity` at render.
+fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: Entity) -> bool {
+    if buffer.commands.is_empty() {
+        return false;
+    }
+    let mut found = buffer.references.contains_key(&entity);
+    for &referenced in buffer.references.keys() {
+        read_through(world, referenced, |read| found |= read == entity);
+    }
+    state_reads(world, graphics, |read| found |= read == entity);
+    found
+}
+
+/// Adds what `graphics`' closed commands read at render to the queued uses, with what the style
+/// they started from `carried`.
+pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>) {
     let Some(buffer) = world.get::<CommandBuffer>(graphics) else {
         return;
     };
-    let mut reads = Vec::new();
+    let mut reads = carried;
     for (&entity, &read) in &buffer.references {
         if read == Read::AtRender {
             reads.push(entity);
@@ -84,6 +109,13 @@ pub(crate) fn queue(world: &mut World, graphics: Entity) {
         }
     }
     let drained = buffer.commands.is_empty();
+    for &entity in &reads {
+        if world.get::<crate::material::Unshared>(entity).is_some() {
+            world
+                .entity_mut(entity)
+                .remove::<crate::material::Unshared>();
+        }
+    }
     world.resource_mut::<QueuedUses>().0.extend(reads);
     if drained && let Some(mut buffer) = world.get_mut::<CommandBuffer>(graphics) {
         buffer.references.clear();
@@ -106,7 +138,7 @@ pub(crate) fn rendered(world: &mut World) {
 
 /// Whether any recorded or queued draw still refers to `entity`.
 pub fn in_use(world: &mut World, entity: Entity) -> bool {
-    let mut buffers = world.query::<&CommandBuffer>();
+    let mut buffers = world.query::<(Entity, &CommandBuffer)>();
     let world: &World = world;
     world.resource::<QueuedUses>().contains(entity)
         || world
@@ -114,7 +146,7 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
             .contains(entity)
         || buffers
             .iter(world)
-            .any(|buffer| refers_to(world, buffer, entity))
+            .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
 }
 
 /// Closes the recorded commands of every graphics but `except` that refer to `entity`, so they
@@ -125,9 +157,7 @@ pub fn close_users(app: &mut App, entity: Entity, except: Option<Entity>) -> Res
     let users: Vec<Entity> = buffers
         .iter(world)
         .filter(|&(graphics, buffer)| {
-            Some(graphics) != except
-                && !buffer.commands.is_empty()
-                && refers_to(world, buffer, entity)
+            Some(graphics) != except && refers_to(world, graphics, buffer, entity)
         })
         .map(|(graphics, _)| graphics)
         .collect();

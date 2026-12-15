@@ -470,6 +470,7 @@ pub fn flush_draw_commands(
                 }
                 DrawCommand::Texture(entity) => {
                     state.style.texture_size = None;
+                    state.style.texture = Some(entity);
                     if let Ok(img) = p_images.get(entity) {
                         state.style.texture_size =
                             Some(Vec2::new(img.size.width as f32, img.size.height as f32));
@@ -509,6 +510,7 @@ pub fn flush_draw_commands(
                 }
                 DrawCommand::NoTexture => {
                     state.style.texture_size = None;
+                    state.style.texture = None;
                     match &mut state.style.material_key {
                         MaterialKey::Color {
                             transparent,

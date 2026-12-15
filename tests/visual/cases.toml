@@ -248,3 +248,9 @@ frame = 3
 name = "py_set_after_draw"
 python = "Demos/Tests/set_after_draw.py"
 frame = 3
+
+# a material changed between draws in a frame: every row red, green, blue (several properties at once, through an added blend mode, a custom shader material)
+[[case]]
+name = "py_material_edits_after_draw"
+python = "Demos/Tests/material_edits_after_draw.py"
+frame = 3

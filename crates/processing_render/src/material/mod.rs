@@ -53,6 +53,44 @@ impl Plugin for ProcessingMaterialPlugin {
 #[derive(Resource)]
 pub struct DefaultMaterial(pub Entity);
 
+/// No queued draw reads the material's asset: it was copied since the last one was queued.
+#[derive(Component)]
+pub(crate) struct Unshared;
+
+/// Call before changing material `entity`: draws queued so far keep the material as it is now.
+pub fn before_edit(app: &mut App, entity: Entity) -> error::Result<()> {
+    if !crate::uses::queued_use(app, entity)? {
+        return Ok(());
+    }
+    let world = app.world_mut();
+    if world.get::<Unshared>(entity).is_some() {
+        return Ok(());
+    }
+    let untyped = world
+        .get::<UntypedMaterial>(entity)
+        .ok_or(ProcessingError::MaterialNotFound)?
+        .0
+        .clone();
+    let copy = copy_asset::<PbrMaterial>(world, &untyped)
+        .or_else(|| copy_asset::<crate::particles::material::ParticlesMaterial>(world, &untyped))
+        .or_else(|| copy_asset::<custom::CustomMaterial>(world, &untyped))
+        .or_else(|| copy_asset::<StandardMaterial>(world, &untyped))
+        .ok_or(ProcessingError::MaterialNotFound)?;
+    world
+        .entity_mut(entity)
+        .insert((UntypedMaterial(copy), Unshared));
+    Ok(())
+}
+
+fn copy_asset<A: Asset + Clone>(
+    world: &mut World,
+    untyped: &UntypedHandle,
+) -> Option<UntypedHandle> {
+    let handle = untyped.clone().try_typed::<A>().ok()?;
+    let copy = world.resource::<Assets<A>>().get(&handle)?.clone();
+    Some(world.resource_mut::<Assets<A>>().add(copy).untyped())
+}
+
 pub fn create_pbr(
     mut commands: Commands,
     mut materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, ProcessingMaterial>>>,
