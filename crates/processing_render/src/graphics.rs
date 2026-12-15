@@ -904,10 +904,22 @@ pub struct Queued;
 #[derive(Resource, Default)]
 pub struct QueueOrder(isize);
 
+impl QueueOrder {
+    pub fn current(&self) -> isize {
+        self.0
+    }
+
+    pub fn advance(&mut self) -> isize {
+        self.0 += 1;
+        self.0
+    }
+}
+
 /// Renders the queued graphics.
 pub fn pump(app: &mut App) {
     app.update();
     crate::uses::rendered(app.world_mut());
+    crate::compute_camera::rendered(app.world_mut());
     crate::particles::rendered(app.world_mut());
     crate::destroy::run_pending(app.world_mut());
 }
@@ -984,11 +996,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     if index > 0 {
         crate::render::share_draw_transients(world, entity, segment);
     }
-    let order = {
-        let mut order = world.resource_mut::<QueueOrder>();
-        order.0 += 1;
-        order.0
-    };
+    let order = { world.resource_mut::<QueueOrder>().advance() };
     if let Some(mut camera) = world.get_mut::<Camera>(segment) {
         camera.order = order;
     }
@@ -1060,11 +1068,7 @@ pub(crate) fn queue_filter(
     copy::<RenderTarget>(world, graphics, camera);
     copy::<Hdr>(world, graphics, camera);
     copy::<CameraMainTextureUsages>(world, graphics, camera);
-    let order = {
-        let mut order = world.resource_mut::<QueueOrder>();
-        order.0 += 1;
-        order.0
-    };
+    let order = { world.resource_mut::<QueueOrder>().advance() };
     if let Some(mut camera) = world.get_mut::<Camera>(camera) {
         camera.order = order;
     }
@@ -1199,6 +1203,18 @@ pub fn invalidate_pixels(app: &mut App, entity: Entity) {
 
 /// Makes the CPU copy current: one readback serves every read until the next draw
 fn ensure_pixels(app: &mut App, entity: Entity) -> Result<()> {
+    let surface = app.world().get::<GraphicsSurface>(entity).map(|s| s.0);
+    if let Some(surface) = surface
+        && app
+            .world()
+            .resource::<crate::compute_camera::PendingCompute>()
+            .contains(surface)
+    {
+        pump(app);
+        if let Some(mut graphics) = app.world_mut().get_mut::<Graphics>(entity) {
+            graphics.pixels = None;
+        }
+    }
     let cached = app
         .world()
         .get::<Graphics>(entity)

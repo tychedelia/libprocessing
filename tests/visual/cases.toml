@@ -236,3 +236,9 @@ frame = 1
 name = "py_particles_write_after_draw"
 python = "Demos/Tests/particles_write_after_draw.py"
 frame = 3
+
+# kernels that move particles between draws in a frame: a grid of spheres in each top corner, a grid of points in each bottom corner
+[[case]]
+name = "py_particles_kernel_after_draw"
+python = "Demos/Tests/particles_kernel_after_draw.py"
+frame = 3

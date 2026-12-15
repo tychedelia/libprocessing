@@ -1122,6 +1122,7 @@ pub fn flush_uploads(app: &mut App) -> Result<()> {
 
 /// Reads GPU-written pixels back into the CPU copy, so CPU reads and writes see them
 pub fn sync_cpu(app: &mut App, entity: Entity) -> Result<()> {
+    crate::compute_camera::settle(app, entity);
     let world = app.world();
     let p_image = world
         .get::<Image>(entity)

@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bevy::asset::{AssetId, RenderAssetUsages};
+use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshVertexAttribute;
 use bevy::{
     prelude::*,
@@ -10,7 +11,7 @@ use bevy::{
         render_asset::RenderAssets,
         render_resource::{
             BindGroupLayoutDescriptor, Buffer as WgpuBuffer, BufferDescriptor, BufferUsages,
-            CachedComputePipelineId, CachedPipelineState, CommandEncoderDescriptor,
+            CachedComputePipelineId, CachedPipelineState, CommandEncoder, CommandEncoderDescriptor,
             ComputePassDescriptor, ComputePipelineDescriptor, MapMode, OwnedBindingResource,
             PipelineCache, PollType,
         },
@@ -25,7 +26,7 @@ use bevy_naga_reflect::reflect::ParameterCategory;
 
 use crate::geometry::{Attribute, Geometry};
 use crate::material::custom::Shader;
-use processing_core::error::{ProcessingError, Result};
+use processing_core::error::{ProcessingError, Result as ProcessingResult};
 
 pub struct ComputePlugin;
 
@@ -130,7 +131,7 @@ pub fn write_buffer_gpu(
 pub fn write_buffer_asset(
     In(((handle, offset, data), tracked)): In<((Handle<ShaderBuffer>, u64, Vec<u8>), bool)>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-) -> Result<()> {
+) -> ProcessingResult<()> {
     let patched = if tracked {
         buffers
             .get_mut(&handle)
@@ -151,7 +152,7 @@ pub fn shader_buffer_bytes(asset: &ShaderBuffer) -> Option<&[u8]> {
     }
 }
 
-fn patch_asset(asset: &mut ShaderBuffer, offset: u64, data: &[u8]) -> Result<()> {
+fn patch_asset(asset: &mut ShaderBuffer, offset: u64, data: &[u8]) -> ProcessingResult<()> {
     let ShaderBufferData::Initialized { data: dst, .. } = &mut asset.data else {
         return Err(ProcessingError::BufferNotFound);
     };
@@ -168,7 +169,7 @@ pub fn read_buffer_gpu(
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
-) -> Result<Vec<u8>> {
+) -> ProcessingResult<Vec<u8>> {
     let gpu_buffer = &gpu_buffers
         .get(&handle)
         .ok_or(ProcessingError::BufferNotFound)?
@@ -206,7 +207,7 @@ pub fn invalidate_rw_buffers(mut buffers: Query<&mut Buffer>) {
     }
 }
 
-pub fn destroy_buffer(In(entity): In<Entity>, mut commands: Commands) -> Result<()> {
+pub fn destroy_buffer(In(entity): In<Entity>, mut commands: Commands) -> ProcessingResult<()> {
     commands.entity(entity).despawn();
     Ok(())
 }
@@ -249,7 +250,7 @@ fn queue_pipeline(
 fn pump_pipeline(
     In(id): In<CachedComputePipelineId>,
     mut pipeline_cache: ResMut<PipelineCache>,
-) -> Result<bool> {
+) -> ProcessingResult<bool> {
     pipeline_cache.process_queue();
     match pipeline_cache.get_compute_pipeline_state(id) {
         CachedPipelineState::Ok(_) => Ok(true),
@@ -258,7 +259,7 @@ fn pump_pipeline(
     }
 }
 
-pub fn create_compute(app: &mut App, shader_entity: Entity) -> Result<Entity> {
+pub fn create_compute(app: &mut App, shader_entity: Entity) -> ProcessingResult<Entity> {
     let (module, shader_handle) = {
         let program = app
             .world()
@@ -354,110 +355,154 @@ pub fn create_compute(app: &mut App, shader_entity: Entity) -> Result<Entity> {
     Err(ProcessingError::PipelineNotReady(MAX_WAIT))
 }
 
-pub fn dispatch(
-    In((pipeline_id, layout_descriptors, shader, mesh_bindings, x, y, z)): In<(
-        CachedComputePipelineId,
-        Vec<(u32, BindGroupLayoutDescriptor)>,
-        DynamicShader,
-        Vec<(String, ResolvedMeshBinding)>,
-        u32,
-        u32,
-        u32,
-    )>,
-    pipeline_cache: Res<PipelineCache>,
-    render_device: Res<RenderDevice>,
-    render_queue: Res<RenderQueue>,
-    gpu_images: Res<RenderAssets<GpuImage>>,
-    gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
-    render_meshes: Res<RenderAssets<RenderMesh>>,
-    mesh_allocator: Res<MeshAllocator>,
-) -> Result<()> {
-    let pipeline = pipeline_cache
-        .get_compute_pipeline(pipeline_id)
-        .ok_or(ProcessingError::PipelineNotReady(0))?
-        .clone();
+/// A kernel dispatch, with the shader's values as they were when it was issued.
+#[derive(Clone)]
+pub struct KernelDispatch {
+    pub pipeline: CachedComputePipelineId,
+    pub layouts: Vec<(u32, BindGroupLayoutDescriptor)>,
+    pub shader: DynamicShader,
+    pub mesh_bindings: Vec<(String, ResolvedMeshBinding)>,
+    pub workgroups: [u32; 3],
+}
 
-    let reflection = shader.reflection();
-    // a missing GPU resource drops its binding, and wgpu panics on an incomplete bind group
-    for param in reflection.parameters() {
-        let Some(name) = param.name() else { continue };
-        let ready = match (shader.buffer_handle(name), shader.image_handle(name)) {
-            (Some(handle), _) => gpu_buffers.get(handle).is_some(),
-            (_, Some(handle)) => gpu_images.get(handle).is_some(),
-            _ => true,
-        };
-        if !ready {
-            return Err(ProcessingError::ResourceNotReady(name.to_string()));
-        }
-        // wgpu treats an incomplete bind group as fatal
-        if matches!(param.category(), ParameterCategory::Storage { .. })
-            && shader.buffer_handle(name).is_none()
-            && !mesh_bindings.iter().any(|(n, _)| n == name)
-        {
-            return Err(ProcessingError::InvalidArgument(format!(
-                "nothing is bound to the shader's storage array `{name}`"
-            )));
-        }
-    }
+#[derive(SystemParam)]
+pub struct KernelParams<'w> {
+    pipeline_cache: Res<'w, PipelineCache>,
+    render_device: Res<'w, RenderDevice>,
+    gpu_images: Res<'w, RenderAssets<GpuImage>>,
+    gpu_buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
+    render_meshes: Res<'w, RenderAssets<RenderMesh>>,
+    mesh_allocator: Res<'w, MeshAllocator>,
+}
 
-    let mut bind_groups = Vec::new();
-    for (group, desc) in &layout_descriptors {
-        let layout = pipeline_cache.get_bind_group_layout(desc);
-        let mut bindings =
-            reflection.create_bindings(*group, &shader, &render_device, &gpu_images, &gpu_buffers);
-
-        for (name, resolved) in &mesh_bindings {
-            let Some(param) = reflection.parameter(name) else {
-                return Err(ProcessingError::UnknownShaderProperty(name.clone()));
+impl KernelParams<'_> {
+    /// Whether everything `kernel` binds is on the GPU.
+    pub fn check(&self, kernel: &KernelDispatch) -> ProcessingResult<()> {
+        self.pipeline_cache
+            .get_compute_pipeline(kernel.pipeline)
+            .ok_or(ProcessingError::PipelineNotReady(0))?;
+        let shader = &kernel.shader;
+        let reflection = shader.reflection();
+        // a missing GPU resource drops its binding, and wgpu panics on an incomplete bind group
+        for param in reflection.parameters() {
+            let Some(name) = param.name() else { continue };
+            let ready = match (shader.buffer_handle(name), shader.image_handle(name)) {
+                (Some(handle), _) => self.gpu_buffers.get(handle).is_some(),
+                (_, Some(handle)) => self.gpu_images.get(handle).is_some(),
+                _ => true,
             };
-            if param.group() != *group {
-                continue;
+            if !ready {
+                return Err(ProcessingError::ResourceNotReady(name.to_string()));
             }
-            let buffer = resolve_mesh_binding(resolved, &render_meshes, &mesh_allocator)?;
-            let binding_idx = param.binding();
-            if let Some(slot) = bindings.iter_mut().find(|(b, _)| *b == binding_idx) {
-                slot.1 = OwnedBindingResource::Buffer(buffer);
-            } else {
-                bindings.push((binding_idx, OwnedBindingResource::Buffer(buffer)));
+            // wgpu treats an incomplete bind group as fatal
+            if matches!(param.category(), ParameterCategory::Storage { .. })
+                && shader.buffer_handle(name).is_none()
+                && !kernel.mesh_bindings.iter().any(|(n, _)| n == name)
+            {
+                return Err(ProcessingError::InvalidArgument(format!(
+                    "nothing is bound to the shader's storage array `{name}`"
+                )));
             }
         }
-
-        let bind_group_entries: Vec<_> = bindings
-            .iter()
-            .map(
-                |(binding, resource)| bevy::render::render_resource::BindGroupEntry {
-                    binding: *binding,
-                    resource: resource.get_binding(),
-                },
-            )
-            .collect();
-
-        let bind_group = render_device.create_bind_group(
-            Some("compute_bind_group"),
-            &layout,
-            &bind_group_entries,
-        );
-        bind_groups.push(bind_group);
+        for (name, resolved) in &kernel.mesh_bindings {
+            if reflection.parameter(name).is_none() {
+                return Err(ProcessingError::UnknownShaderProperty(name.clone()));
+            }
+            resolve_mesh_binding(resolved, &self.render_meshes, &self.mesh_allocator)?;
+        }
+        Ok(())
     }
 
-    let mut encoder = render_device.create_command_encoder(&CommandEncoderDescriptor::default());
-    {
+    /// Records `kernel` into `encoder`.
+    pub fn encode(
+        &self,
+        kernel: &KernelDispatch,
+        encoder: &mut CommandEncoder,
+    ) -> ProcessingResult<()> {
+        let pipeline = self
+            .pipeline_cache
+            .get_compute_pipeline(kernel.pipeline)
+            .ok_or(ProcessingError::PipelineNotReady(0))?;
+        let shader = &kernel.shader;
+        let reflection = shader.reflection();
+        let mut bind_groups = Vec::new();
+        for (group, desc) in &kernel.layouts {
+            let layout = self.pipeline_cache.get_bind_group_layout(desc);
+            let mut bindings = reflection.create_bindings(
+                *group,
+                shader,
+                &self.render_device,
+                &self.gpu_images,
+                &self.gpu_buffers,
+            );
+
+            for (name, resolved) in &kernel.mesh_bindings {
+                let Some(param) = reflection.parameter(name) else {
+                    return Err(ProcessingError::UnknownShaderProperty(name.clone()));
+                };
+                if param.group() != *group {
+                    continue;
+                }
+                let buffer =
+                    resolve_mesh_binding(resolved, &self.render_meshes, &self.mesh_allocator)?;
+                let binding_idx = param.binding();
+                if let Some(slot) = bindings.iter_mut().find(|(b, _)| *b == binding_idx) {
+                    slot.1 = OwnedBindingResource::Buffer(buffer);
+                } else {
+                    bindings.push((binding_idx, OwnedBindingResource::Buffer(buffer)));
+                }
+            }
+
+            let bind_group_entries: Vec<_> = bindings
+                .iter()
+                .map(
+                    |(binding, resource)| bevy::render::render_resource::BindGroupEntry {
+                        binding: *binding,
+                        resource: resource.get_binding(),
+                    },
+                )
+                .collect();
+
+            bind_groups.push(self.render_device.create_bind_group(
+                Some("compute_bind_group"),
+                &layout,
+                &bind_group_entries,
+            ));
+        }
+
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("compute_pass"),
             ..Default::default()
         });
-        pass.set_pipeline(&pipeline);
-        for ((group, _), bg) in layout_descriptors.iter().zip(bind_groups.iter()) {
-            pass.set_bind_group(*group, bg, &[]);
+        pass.set_pipeline(pipeline);
+        for ((group, _), bind_group) in kernel.layouts.iter().zip(bind_groups.iter()) {
+            pass.set_bind_group(*group, bind_group, &[]);
         }
+        let [x, y, z] = kernel.workgroups;
         pass.dispatch_workgroups(x, y, z);
+        Ok(())
     }
-    render_queue.submit(std::iter::once(encoder.finish()));
+}
 
+pub fn check(In(kernel): In<KernelDispatch>, params: KernelParams) -> ProcessingResult<()> {
+    params.check(&kernel)
+}
+
+pub fn dispatch(
+    In(kernel): In<KernelDispatch>,
+    params: KernelParams,
+    render_queue: Res<RenderQueue>,
+) -> ProcessingResult<()> {
+    params.check(&kernel)?;
+    let mut encoder = params
+        .render_device
+        .create_command_encoder(&CommandEncoderDescriptor::default());
+    params.encode(&kernel, &mut encoder)?;
+    render_queue.submit(std::iter::once(encoder.finish()));
     Ok(())
 }
 
-pub fn destroy_compute(In(entity): In<Entity>, mut commands: Commands) -> Result<()> {
+pub fn destroy_compute(In(entity): In<Entity>, mut commands: Commands) -> ProcessingResult<()> {
     commands.entity(entity).despawn();
     Ok(())
 }
@@ -466,7 +511,7 @@ fn resolve_mesh_binding(
     resolved: &ResolvedMeshBinding,
     render_meshes: &RenderAssets<RenderMesh>,
     mesh_allocator: &MeshAllocator,
-) -> Result<bevy::render::render_resource::Buffer> {
+) -> ProcessingResult<bevy::render::render_resource::Buffer> {
     match resolved {
         ResolvedMeshBinding::Attribute { mesh_id, attribute } => {
             let render_mesh = render_meshes
@@ -506,7 +551,7 @@ fn resolve_mesh_binding(
 pub fn resolve_mesh_bindings(
     world: &World,
     compute: &Compute,
-) -> Result<Vec<(String, ResolvedMeshBinding)>> {
+) -> ProcessingResult<Vec<(String, ResolvedMeshBinding)>> {
     let mut out = Vec::with_capacity(compute.mesh_bindings.len());
     for (name, mesh_ref) in &compute.mesh_bindings {
         let resolved = match mesh_ref {

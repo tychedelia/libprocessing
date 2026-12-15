@@ -50,6 +50,7 @@ pub fn run_pending(world: &mut World) {
 mod tests {
     use super::*;
     use crate::{
+        compute_camera::PendingCompute,
         render::command::{CommandBuffer, DrawCommand},
         uses::QueuedUses,
     };
@@ -67,6 +68,7 @@ mod tests {
     fn world() -> World {
         let mut world = World::new();
         world.init_resource::<QueuedUses>();
+        world.init_resource::<PendingCompute>();
         world
     }
 

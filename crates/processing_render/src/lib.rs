@@ -5,6 +5,7 @@ pub mod camera;
 pub mod ci;
 pub mod color;
 pub mod compute;
+pub mod compute_camera;
 pub mod destroy;
 pub mod geometry;
 pub mod gltf;
@@ -117,6 +118,7 @@ impl Plugin for ProcessingRenderPlugin {
             bevy::camera_controller::pan_camera::PanCameraPlugin,
             text::font::TextPlugin,
         ))
+        .add_plugins(compute_camera::ComputeCameraPlugin)
         .add_plugins(visibility::LayerVisibilityPlugin)
         .add_plugins(render::line::LineMaterialPlugin)
         .add_plugins(ci::CiPlugin);
@@ -840,6 +842,14 @@ pub fn graphics_get_color_mode(graphics_entity: Entity) -> error::Result<color::
 pub fn graphics_record_command(graphics_entity: Entity, cmd: DrawCommand) -> error::Result<()> {
     // no system dispatch: called once per draw command
     app_mut(|app| {
+        if let DrawCommand::Particles {
+            particles,
+            geometry: Some(_),
+            ..
+        } = &cmd
+        {
+            particles::settle_instances(app, *particles);
+        }
         app.world_mut()
             .get_mut::<render::command::CommandBuffer>(graphics_entity)
             .ok_or(error::ProcessingError::GraphicsNotFound)?
@@ -2782,6 +2792,7 @@ pub fn buffer_write_element(entity: Entity, offset: u64, data: Vec<u8>) -> error
 }
 
 fn ensure_buffer_synced(app: &mut App, entity: Entity) -> error::Result<()> {
+    compute_camera::settle(app, entity);
     let (handle, readback_buffer, size, synced) = {
         let buf = app
             .world()
@@ -2974,73 +2985,76 @@ pub fn compute_set(
 
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_bindings(app, entity)?;
-        match dispatch_inner(app, entity, x, y, z) {
+        let placement = uses::kernel_placement(app, entity)?;
+        if placement.pump {
+            graphics::pump(app);
+        }
+        let kernel = kernel_dispatch(app, entity, [x, y, z])?;
+        let ready = |app: &mut App| {
+            app.sub_app_mut(bevy::render::RenderApp)
+                .world_mut()
+                .run_system_cached_with(compute::check, kernel.clone())
+                .unwrap()
+        };
+        let mut queued = placement.queue;
+        match ready(app) {
             Err(
                 error::ProcessingError::PipelineNotReady(_)
                 | error::ProcessingError::ResourceNotReady(_),
             ) => {
+                // everything queued renders on the way, so the kernel no longer has to wait
                 graphics::pump(app);
-                dispatch_inner(app, entity, x, y, z)
+                queued = false;
+                ready(app)?;
             }
-            result => result,
+            result => result?,
         }
+        if queued {
+            compute_camera::queue_kernel(app, kernel, &placement.touches)?;
+        } else {
+            // the dispatch submits outside a frame, so pending image writes go up first
+            image::flush_uploads(app)?;
+            app.sub_app_mut(bevy::render::RenderApp)
+                .world_mut()
+                .run_system_cached_with(compute::dispatch, kernel)
+                .unwrap()?;
+        }
+        // The kernel may have written its read-write buffers, so their assets are no longer synced.
+        app.world_mut()
+            .run_system_cached(compute::invalidate_rw_buffers)
+            .unwrap();
+        app.world_mut()
+            .run_system_cached(image::invalidate_rw)
+            .unwrap();
+        Ok(())
     })
 }
 
-/// Dispatch without an `app.update()` first; only updates if the pipeline isn't compiled yet.
 pub(crate) fn compute_dispatch_no_update(
     entity: Entity,
     x: u32,
     y: u32,
     z: u32,
 ) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch_bindings(app, entity)?;
-        match dispatch_inner(app, entity, x, y, z) {
-            Err(
-                error::ProcessingError::PipelineNotReady(_)
-                | error::ProcessingError::ResourceNotReady(_),
-            ) => {
-                crate::graphics::pump(app);
-                dispatch_inner(app, entity, x, y, z)
-            }
-            r => r,
-        }
-    })
+    compute_dispatch(entity, x, y, z)
 }
 
-fn dispatch_inner(app: &mut App, entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
-    // the dispatch submits outside a frame, so pending image writes go up first
-    image::flush_uploads(app)?;
-    let args = {
-        let world = app.world();
-        let c = world
-            .get::<compute::Compute>(entity)
-            .ok_or(error::ProcessingError::ComputeNotFound)?;
-        let mesh_bindings = compute::resolve_mesh_bindings(world, c)?;
-        (
-            c.pipeline_id,
-            c.bind_group_layout_descriptors.clone(),
-            c.shader.clone(),
-            mesh_bindings,
-            x,
-            y,
-            z,
-        )
-    };
-    app.sub_app_mut(bevy::render::RenderApp)
-        .world_mut()
-        .run_system_cached_with(compute::dispatch, args)
-        .unwrap()?;
-    // The kernel may have written its read-write buffers, so their assets are no longer synced.
-    app.world_mut()
-        .run_system_cached(compute::invalidate_rw_buffers)
-        .unwrap();
-    app.world_mut()
-        .run_system_cached(image::invalidate_rw)
-        .unwrap();
-    Ok(())
+fn kernel_dispatch(
+    app: &App,
+    entity: Entity,
+    workgroups: [u32; 3],
+) -> error::Result<compute::KernelDispatch> {
+    let world = app.world();
+    let c = world
+        .get::<compute::Compute>(entity)
+        .ok_or(error::ProcessingError::ComputeNotFound)?;
+    Ok(compute::KernelDispatch {
+        pipeline: c.pipeline_id,
+        layouts: c.bind_group_layout_descriptors.clone(),
+        shader: c.shader.clone(),
+        mesh_bindings: compute::resolve_mesh_bindings(world, c)?,
+        workgroups,
+    })
 }
 
 pub fn compute_destroy(entity: Entity) -> error::Result<()> {

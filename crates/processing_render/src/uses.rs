@@ -109,6 +109,9 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
     let mut buffers = world.query::<&CommandBuffer>();
     let world: &World = world;
     world.resource::<QueuedUses>().contains(entity)
+        || world
+            .resource::<crate::compute_camera::PendingCompute>()
+            .contains(entity)
         || buffers
             .iter(world)
             .any(|buffer| refers_to(world, buffer, entity))
@@ -165,28 +168,39 @@ pub fn touch(app: &mut App, entity: Entity) -> Result<()> {
     if let Some(surface) = surface {
         close_users(app, surface, None)?;
     }
-    let queued = app.world().resource::<QueuedUses>();
-    if queued.contains(entity) || surface.is_some_and(|surface| queued.contains(surface)) {
+    let world = app.world();
+    let queued = world.resource::<QueuedUses>();
+    let pending = world.resource::<crate::compute_camera::PendingCompute>();
+    let used = |entity: Entity| queued.contains(entity) || pending.contains(entity);
+    if used(entity) || surface.is_some_and(used) {
         crate::graphics::pump(app);
     }
     Ok(())
 }
 
-/// Call before a GPU pass outside the frame writes or reads what `shader` binds: draws issued so far
-/// keep the bound resources as they are now, and a bound canvas holds everything queued for it.
-pub fn touch_bindings(app: &mut App, shader: Entity) -> Result<()> {
+/// Where a kernel dispatched now has to run.
+pub struct KernelPlacement {
+    /// Something it binds is a graphics with queued commands, which have to render first.
+    pub pump: bool,
+    /// Something queued uses what it binds, so it runs after that in the next update.
+    pub queue: bool,
+    pub touches: Vec<Entity>,
+}
+
+/// Closes the recorded commands that use what `shader` binds and decides where its dispatch runs.
+pub fn kernel_placement(app: &mut App, shader: Entity) -> Result<KernelPlacement> {
     let world = app.world();
-    let mut bound: Vec<Entity> = world
+    let mut touches: Vec<Entity> = world
         .get::<MaterialBindings>(shader)
         .map(|bindings| bindings.entities().collect())
         .unwrap_or_default();
     if let Some(compute) = world.get::<crate::compute::Compute>(shader) {
-        bound.extend(compute.mesh_bindings.values().map(|binding| match binding {
+        touches.extend(compute.mesh_bindings.values().map(|binding| match binding {
             crate::compute::MeshBindingRef::Attribute { geom, .. }
             | crate::compute::MeshBindingRef::Index { geom } => *geom,
         }));
     }
-    for &entity in &bound {
+    for &entity in &touches {
         close_users(app, entity, None)?;
     }
     let mut canvases = app.world_mut().query::<(
@@ -194,17 +208,22 @@ pub fn touch_bindings(app: &mut App, shader: Entity) -> Result<()> {
         Has<crate::graphics::Queued>,
     )>();
     let world = app.world();
-    let queued = world.resource::<QueuedUses>();
-    let stale = bound.iter().any(|&entity| {
-        queued.contains(entity)
-            || canvases
-                .iter(world)
-                .any(|(surface, canvas_queued)| canvas_queued && surface.0 == entity)
+    let pump = touches.iter().any(|&entity| {
+        canvases
+            .iter(world)
+            .any(|(surface, canvas_queued)| canvas_queued && surface.0 == entity)
     });
-    if stale {
-        crate::graphics::pump(app);
-    }
-    Ok(())
+    let queued = world.resource::<QueuedUses>();
+    let pending = world.resource::<crate::compute_camera::PendingCompute>();
+    let queue = !pump
+        && touches
+            .iter()
+            .any(|&entity| queued.contains(entity) || pending.contains(entity));
+    Ok(KernelPlacement {
+        pump,
+        queue,
+        touches,
+    })
 }
 
 /// Call before moving `entity`: a graphics' view is read when its pass closes, anything else's
