@@ -326,3 +326,9 @@ frame = 3
 name = "py_image_ops_after_draw"
 python = "Demos/Tests/image_ops_after_draw.py"
 frame = 3
+
+# the logo, then the logo with a red square in its corner
+[[case]]
+name = "py_shared_image_edit_after_draw"
+python = "Demos/Tests/shared_image_edit_after_draw.py"
+frame = 3

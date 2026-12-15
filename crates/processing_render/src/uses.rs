@@ -110,11 +110,19 @@ fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: En
     if buffer.commands.is_empty() {
         return false;
     }
-    let mut found = buffer.references.contains_key(&entity);
+    let mut targets = Vec::new();
+    crate::access::resolve(world, entity, &mut |id| targets.push(id));
+    let mut found = false;
+    let mut check = |read: Entity| {
+        if !found {
+            crate::access::resolve(world, read, &mut |id| found |= targets.contains(&id));
+        }
+    };
     for &referenced in buffer.references.keys() {
-        read_through(world, referenced, |read| found |= read == entity);
+        check(referenced);
+        read_through(world, referenced, &mut check);
     }
-    state_reads(world, graphics, |read| found |= read == entity);
+    state_reads(world, graphics, &mut check);
     found
 }
 
