@@ -46,7 +46,7 @@ impl Plugin for ComputeCameraPlugin {
 pub struct ComputeGraph;
 
 #[derive(Clone)]
-pub enum ComputeWork {
+pub(crate) enum ComputeWork {
     Kernel(Box<KernelDispatch>),
     /// A CPU write whose data is staged when the update starts.
     Open,
@@ -61,6 +61,15 @@ pub enum ComputeWork {
         bytes_per_row: u32,
         target: Handle<bevy::image::Image>,
         rect: URect,
+    },
+    /// A sampling copy between images, which may differ in size and format.
+    Blit {
+        source: Handle<bevy::image::Image>,
+        target: Handle<bevy::image::Image>,
+    },
+    ImageFilter {
+        target: Handle<bevy::image::Image>,
+        pass: Box<crate::render::filter::FilterPass>,
     },
 }
 
@@ -143,6 +152,11 @@ fn queue(world: &mut World, work: ComputeWork, access: &crate::access::Access) {
     world
         .resource_mut::<crate::access::QueuedAccess>()
         .record(access);
+}
+
+/// Runs `work`, which reads and writes `access`, after everything queued so far.
+pub(crate) fn queue_work(app: &mut App, work: ComputeWork, access: &crate::access::Access) {
+    queue(app.world_mut(), work, access);
 }
 
 /// Runs the dispatch `kernel` of `shader` after everything queued so far, in the next update.
@@ -407,8 +421,11 @@ pub(crate) fn rendered(world: &mut World) {
 fn run_compute(
     view: ViewQuery<&QueuedCompute>,
     params: crate::compute::KernelParams,
+    image_pass: crate::render::filter::ImagePass,
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
+    render_device: Res<RenderDevice>,
+    mut blitter: ResMut<crate::image::BlitterCache>,
     mut render_context: RenderContext,
 ) {
     let QueuedCompute(work) = view.into_inner();
@@ -472,6 +489,32 @@ fn run_compute(
                         depth_or_array_layers: 1,
                     },
                 );
+            }
+            ComputeWork::Blit { source, target } => {
+                let (Some(source), Some(target)) = (gpu_images.get(source), gpu_images.get(target))
+                else {
+                    warn!("image copy dropped: an image is not on the GPU");
+                    continue;
+                };
+                let format = target.texture_descriptor.format;
+                blitter.copy(
+                    render_device.wgpu_device(),
+                    encoder,
+                    &source.texture_view,
+                    &target.texture_view,
+                    format,
+                    crate::image::sample_filter(&render_device, format),
+                    false,
+                );
+            }
+            ComputeWork::ImageFilter { target, pass } => {
+                let Some(target) = gpu_images.get(target) else {
+                    warn!("image filter dropped: the image is not on the GPU");
+                    continue;
+                };
+                if let Err(error) = image_pass.encode(&target.texture, (**pass).clone(), encoder) {
+                    warn!("image filter failed: {error}");
+                }
             }
         }
     }

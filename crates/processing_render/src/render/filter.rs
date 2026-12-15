@@ -30,7 +30,7 @@ use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategor
 
 use crate::graphics::{GraphicsView, find_view_target};
 use crate::material::custom::{Shader, apply_reflect_field, find_param_containing_field};
-use processing_core::error::{ProcessingError, Result};
+use processing_core::error::{ProcessingError, Result as ProcessingResult};
 
 const F_RESOLUTION: &str = "resolution";
 const F_TEXEL_SIZE: &str = "texel_size";
@@ -84,7 +84,7 @@ pub struct Filter {
 }
 
 #[derive(Resource)]
-struct FilterSampler(Sampler);
+pub(crate) struct FilterSampler(Sampler);
 
 #[derive(Resource, Default)]
 pub struct FilterRegistry {
@@ -114,7 +114,7 @@ fn init_filter_sampler(mut commands: Commands, render_device: Res<RenderDevice>)
     commands.insert_resource(FilterSampler(sampler));
 }
 
-pub fn create(app: &mut App, shader_entity: Entity) -> Result<Entity> {
+pub fn create(app: &mut App, shader_entity: Entity) -> ProcessingResult<Entity> {
     if let Some(&filter) = app
         .world()
         .resource::<FilterRegistry>()
@@ -167,7 +167,7 @@ pub fn create(app: &mut App, shader_entity: Entity) -> Result<Entity> {
 pub fn set_passes(
     In((entity, passes)): In<(Entity, u32)>,
     mut filters: Query<&mut Filter>,
-) -> Result<()> {
+) -> ProcessingResult<()> {
     let mut filter = filters
         .get_mut(entity)
         .map_err(|_| ProcessingError::FilterNotFound)?;
@@ -200,7 +200,7 @@ fn prepare(
     filter: Entity,
     format: TextureFormat,
     size: UVec2,
-) -> Result<FilterPass> {
+) -> ProcessingResult<FilterPass> {
     let (shader, handle, entry, layouts, passes, cached) = {
         let f = app
             .world()
@@ -257,7 +257,7 @@ fn prepare(
 }
 
 /// Queues a filter over everything drawn to `graphics` so far, rendered in order with its passes.
-pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> Result<()> {
+pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResult<()> {
     crate::graphics::close(app, graphics)?;
     crate::graphics::invalidate_pixels(app, graphics);
 
@@ -296,26 +296,81 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> Result<()> {
 }
 
 /// Runs a filter over an image's own pixels
-pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Result<()> {
+pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> ProcessingResult<()> {
+    let (handle, format, size) = {
+        let p_image = app
+            .world()
+            .get::<crate::image::Image>(image)
+            .ok_or(ProcessingError::ImageNotFound)?;
+        (
+            p_image.handle.clone(),
+            p_image.texture_format,
+            UVec2::new(p_image.size.width, p_image.size.height),
+        )
+    };
+    let (reads, mut writes) = binding_entities(app.world(), filter);
+    writes.push(image);
+    let ready = app
+        .sub_app(RenderApp)
+        .world()
+        .resource::<RenderAssets<GpuImage>>()
+        .get(&handle)
+        .is_some()
+        && app
+            .world()
+            .get::<Filter>(filter)
+            .is_some_and(|f| f.pipelines.contains_key(&format));
+    let plan = crate::access::work(app, &reads, &writes, ready)?;
+    if let crate::access::WritePlan::Ordered { .. } = plan {
+        crate::image::sync_gpu(app, image)?;
+        let pass = prepare(app, filter, format, size)?;
+        let mut access = crate::access::Access::default();
+        access.bindings(app.world(), filter);
+        access.write(app.world(), image);
+        crate::compute_camera::queue_work(
+            app,
+            crate::compute_camera::ComputeWork::ImageFilter {
+                target: handle,
+                pass: Box::new(pass),
+            },
+            &access,
+        );
+        return crate::image::gpu_wrote(app, image);
+    }
     // extracts the shader and any image the filter samples to the render world
     crate::graphics::pump(app);
     crate::image::flush_uploads(app)?;
     let texture = crate::image::texture_for_write(app, image)?;
-    let format = texture.format();
-    let size = UVec2::new(texture.width(), texture.height());
-
-    let pass = prepare(app, filter, format, size)?;
+    let pass = prepare(app, filter, texture.format(), size)?;
     app.sub_app_mut(RenderApp)
         .world_mut()
         .run_system_cached_with(run_image_pass, (texture, pass))
-        .unwrap()
+        .unwrap()?;
+    let written = crate::access::bindings_written(app.world(), filter);
+    crate::compute::invalidate(app.world_mut(), &written);
+    Ok(())
+}
+
+/// The entities the filter's bindings read, and those they write.
+fn binding_entities(world: &World, filter: Entity) -> (Vec<Entity>, Vec<Entity>) {
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    if let Some(bindings) = world.get::<crate::uses::MaterialBindings>(filter) {
+        for (entities, written) in bindings.iter() {
+            reads.extend_from_slice(entities);
+            if written {
+                writes.extend_from_slice(entities);
+            }
+        }
+    }
+    (reads, writes)
 }
 
 pub fn destroy(
     In(entity): In<Entity>,
     mut commands: Commands,
     mut registry: ResMut<FilterRegistry>,
-) -> Result<()> {
+) -> ProcessingResult<()> {
     registry.by_shader.retain(|_, &mut f| f != entity);
     registry.builtins.retain(|_, &mut f| f != entity);
     commands.entity(entity).despawn();
@@ -342,7 +397,7 @@ fn reflected_layouts(shader: &DynamicShader) -> Vec<(u32, BindGroupLayoutDescrip
 fn target_info(
     In(entity): In<Entity>,
     targets: Query<(&GraphicsView, &ViewTarget)>,
-) -> Result<(TextureFormat, UVec2)> {
+) -> ProcessingResult<(TextureFormat, UVec2)> {
     let vt = find_view_target(targets.iter(), entity).ok_or(ProcessingError::GraphicsNotFound)?;
     let size = vt.main_texture().size();
     Ok((
@@ -389,7 +444,7 @@ fn queue_pipeline(
 fn pump_pipeline(
     In(id): In<CachedRenderPipelineId>,
     mut pipeline_cache: ResMut<PipelineCache>,
-) -> Result<bool> {
+) -> ProcessingResult<bool> {
     pipeline_cache.process_queue();
     match pipeline_cache.get_render_pipeline_state(id) {
         CachedPipelineState::Ok(_) => Ok(true),
@@ -439,51 +494,66 @@ fn filter_segment(
 
 /// Each pass draws into a scratch texture, which is then copied over the image
 fn run_image_pass(
-    In((texture, mut pass)): In<(Texture, FilterPass)>,
-    pipeline_cache: Res<PipelineCache>,
-    render_device: Res<RenderDevice>,
+    In((texture, pass)): In<(Texture, FilterPass)>,
+    image_pass: ImagePass,
     render_queue: Res<RenderQueue>,
-    gpu_images: Res<RenderAssets<GpuImage>>,
-    gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
-    filter_sampler: Res<FilterSampler>,
-) -> Result<()> {
-    let extent = texture.size();
-    let scratch = render_device.create_texture(&TextureDescriptor {
-        label: Some("processing_filter_scratch"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: texture.format(),
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let source = texture.create_view(&TextureViewDescriptor::default());
-    let destination = scratch.create_view(&TextureViewDescriptor::default());
-
-    let context = PassContext {
-        pipeline_cache: &pipeline_cache,
-        render_device: &render_device,
-        gpu_images: &gpu_images,
-        gpu_buffers: &gpu_buffers,
-        sampler: &filter_sampler.0,
-    };
-    let inputs = context.begin(&mut pass)?;
-    for index in 0..pass.passes {
-        let mut encoder =
-            render_device.create_command_encoder(&CommandEncoderDescriptor::default());
-        context.draw(
-            &mut encoder,
-            &mut pass,
-            &inputs,
-            index,
-            &source,
-            &destination,
-        )?;
-        encoder.copy_texture_to_texture(scratch.as_image_copy(), texture.as_image_copy(), extent);
-        render_queue.submit(std::iter::once(encoder.finish()));
-    }
+) -> ProcessingResult<()> {
+    let mut encoder = image_pass
+        .render_device
+        .create_command_encoder(&CommandEncoderDescriptor::default());
+    image_pass.encode(&texture, pass, &mut encoder)?;
+    render_queue.submit(std::iter::once(encoder.finish()));
     Ok(())
+}
+
+/// Runs a filter over an image's own pixels.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ImagePass<'w> {
+    pipeline_cache: Res<'w, PipelineCache>,
+    render_device: Res<'w, RenderDevice>,
+    gpu_images: Res<'w, RenderAssets<GpuImage>>,
+    gpu_buffers: Res<'w, RenderAssets<GpuShaderBuffer>>,
+    filter_sampler: Res<'w, FilterSampler>,
+}
+
+impl ImagePass<'_> {
+    pub(crate) fn encode(
+        &self,
+        texture: &Texture,
+        mut pass: FilterPass,
+        encoder: &mut CommandEncoder,
+    ) -> ProcessingResult<()> {
+        let extent = texture.size();
+        let scratch = self.render_device.create_texture(&TextureDescriptor {
+            label: Some("processing_filter_scratch"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: texture.format(),
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let source = texture.create_view(&TextureViewDescriptor::default());
+        let destination = scratch.create_view(&TextureViewDescriptor::default());
+        let context = PassContext {
+            pipeline_cache: &self.pipeline_cache,
+            render_device: &self.render_device,
+            gpu_images: &self.gpu_images,
+            gpu_buffers: &self.gpu_buffers,
+            sampler: &self.filter_sampler.0,
+        };
+        let inputs = context.begin(&mut pass)?;
+        for index in 0..pass.passes {
+            context.draw(encoder, &mut pass, &inputs, index, &source, &destination)?;
+            encoder.copy_texture_to_texture(
+                scratch.as_image_copy(),
+                texture.as_image_copy(),
+                extent,
+            );
+        }
+        Ok(())
+    }
 }
 
 struct PassContext<'a> {
@@ -502,7 +572,7 @@ struct PassInputs {
 }
 
 impl PassContext<'_> {
-    fn begin(&self, pass: &mut FilterPass) -> Result<PassInputs> {
+    fn begin(&self, pass: &mut FilterPass) -> ProcessingResult<PassInputs> {
         // Fill the engine-owned `filter` uniform (only the fields the shader uses).
         let resolution = Vec2::new(pass.size.x as f32, pass.size.y as f32);
         let texel = Vec2::new(1.0 / resolution.x, 1.0 / resolution.y);
@@ -540,7 +610,7 @@ impl PassContext<'_> {
         index: u32,
         source: &TextureView,
         destination: &TextureView,
-    ) -> Result<()> {
+    ) -> ProcessingResult<()> {
         let pipeline = self
             .pipeline_cache
             .get_render_pipeline(pass.pipeline_id)

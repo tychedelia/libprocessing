@@ -146,10 +146,23 @@ pub enum WritePlan {
 
 /// Call before writing `entity` on the GPU; `orderable` if the write can run as ordered work.
 pub fn write(app: &mut App, entity: Entity, orderable: bool) -> Result<WritePlan> {
-    let conflicts = conflicts(app, &[], &[entity])?;
+    work(app, &[], &[entity], orderable)
+}
+
+/// Call before GPU work that reads `reads` and writes `writes`; `orderable` if it can run as
+/// ordered work.
+pub fn work(
+    app: &mut App,
+    reads: &[Entity],
+    writes: &[Entity],
+    orderable: bool,
+) -> Result<WritePlan> {
+    let conflicts = conflicts(app, reads, writes)?;
     let world = app.world();
     let mut access = Access::default();
-    access.write(world, entity);
+    for &entity in writes {
+        access.write(world, entity);
+    }
     let queued = world.resource::<QueuedAccess>();
     let after_gpu_writes = access
         .writes
@@ -257,6 +270,13 @@ pub fn moved(app: &mut App, entity: Entity) -> Result<()> {
 /// Call before changing what recorded draws of `entity` read when their pass closes.
 pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
     crate::uses::close_writers_and_users(app, entity)
+}
+
+/// What the shader bindings of `owner` write.
+pub fn bindings_written(world: &World, owner: Entity) -> Vec<Id> {
+    let mut access = Access::default();
+    access.bindings(world, owner);
+    access.writes
 }
 
 /// What a dispatch of the kernel `shader` reads and writes.

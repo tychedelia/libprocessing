@@ -1406,9 +1406,6 @@ pub fn image_copy(entity: Entity) -> error::Result<Entity> {
 pub fn image_apply_filter(entity: Entity, filter_entity: Entity) -> error::Result<()> {
     use render::filter::builtin;
     app_mut(|app| {
-        if access::write(app, entity, false)? == access::WritePlan::Pump {
-            graphics::pump(app);
-        }
         image::check_loaded(app.world(), entity)?;
         render::filter::apply_to_image(app, entity, filter_entity)?;
 
@@ -1454,12 +1451,47 @@ pub fn image_size(entity: Entity) -> error::Result<(u32, u32)> {
 /// render target (which is flushed first so its latest content is copied).
 pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error::Result<()> {
     app_mut(|app| {
-        if access::write(app, dst, false)? == access::WritePlan::Pump {
-            graphics::pump(app);
-        }
         image::check_loaded(app.world(), dst)?;
         if !src_is_graphics {
             image::check_loaded(app.world(), src)?;
+            let handles = |app: &App, entity| {
+                app.world()
+                    .get::<image::Image>(entity)
+                    .map(|image| image.handle.clone())
+                    .ok_or(error::ProcessingError::ImageNotFound)
+            };
+            let (src_handle, dst_handle) = (handles(app, src)?, handles(app, dst)?);
+            let gpu = app
+                .sub_app(bevy::render::RenderApp)
+                .world()
+                .resource::<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>();
+            let ready = gpu.get(&src_handle).is_some() && gpu.get(&dst_handle).is_some();
+            if let access::WritePlan::Ordered { .. } = access::work(app, &[src], &[dst], ready)? {
+                image::sync_gpu(app, src)?;
+                image::sync_gpu(app, dst)?;
+                let translucent = app
+                    .world()
+                    .get::<image::Image>(src)
+                    .is_none_or(|img| img.translucent);
+                if let Some(mut dst_image) = app.world_mut().get_mut::<image::Image>(dst) {
+                    dst_image.translucent = translucent;
+                }
+                let mut work_access = access::Access::default();
+                work_access.read(app.world(), src);
+                work_access.write(app.world(), dst);
+                compute_camera::queue_work(
+                    app,
+                    compute_camera::ComputeWork::Blit {
+                        source: src_handle,
+                        target: dst_handle,
+                    },
+                    &work_access,
+                );
+                return image::gpu_wrote(app, dst);
+            }
+        }
+        if access::write(app, dst, false)? == access::WritePlan::Pump {
+            graphics::pump(app);
         }
         let source = if src_is_graphics {
             crate::graphics::flush(app, src)?;
