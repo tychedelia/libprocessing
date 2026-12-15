@@ -86,7 +86,7 @@ pub(crate) fn apply_shader_value(
             if !matches!(
                 category,
                 ParameterCategory::Texture
-                    | ParameterCategory::StorageTexture
+                    | ParameterCategory::StorageTexture { .. }
                     | ParameterCategory::Sampler
             ) {
                 return Err(ProcessingError::InvalidArgument(format!(
@@ -97,8 +97,7 @@ pub(crate) fn apply_shader_value(
                 .get_mut(img_entity)
                 .map_err(|_| ProcessingError::ImageNotFound)?;
             shader.insert(name, image.handle.clone());
-            // reflection does not carry the access mode, so any storage binding may write
-            if category == ParameterCategory::StorageTexture {
+            if category == (ParameterCategory::StorageTexture { read_only: false }) {
                 image.bound_rw = true;
             }
             Ok(())

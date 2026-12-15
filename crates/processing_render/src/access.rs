@@ -389,13 +389,12 @@ fn shader_of(world: &World, owner: Entity) -> Option<&DynamicShader> {
 }
 
 fn parameter_writes(shader: &DynamicShader, name: &str) -> bool {
-    // reflection does not carry a storage texture's access mode, so any may write
     shader
         .reflection()
         .parameter(name)
         .is_some_and(|parameter| match parameter.category() {
-            ParameterCategory::Storage { read_only } => !read_only,
-            ParameterCategory::StorageTexture => true,
+            ParameterCategory::Storage { read_only }
+            | ParameterCategory::StorageTexture { read_only } => !read_only,
             _ => false,
         })
 }
