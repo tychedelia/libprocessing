@@ -115,7 +115,9 @@ fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: En
     let mut found = false;
     let mut check = |read: Entity| {
         if !found {
-            crate::access::resolve(world, read, &mut |id| found |= targets.contains(&id));
+            let mut test = |id| found |= targets.contains(&id);
+            crate::access::resolve(world, read, &mut test);
+            crate::access::material_textures(world, read, &mut test);
         }
     };
     for &referenced in buffer.references.keys() {
@@ -189,6 +191,58 @@ fn users(world: &mut World, entity: Entity, except: Option<Entity>) -> Vec<Entit
             .map(|(graphics, _)| graphics)
             .collect()
     })
+}
+
+/// Whether the commands `graphics` has recorded bind `entity` writable, through a material.
+fn writes_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: Entity) -> bool {
+    if buffer.commands.is_empty() {
+        return false;
+    }
+    let mut targets = Vec::new();
+    crate::access::resolve(world, entity, &mut |id| targets.push(id));
+    let mut found = false;
+    let mut check = |owner: Entity| {
+        let Some(bindings) = world.get::<MaterialBindings>(owner) else {
+            return;
+        };
+        for (entities, written) in bindings.iter() {
+            if !written {
+                continue;
+            }
+            for &bound in entities {
+                expand(world, bound, |written| {
+                    crate::access::resolve(world, written, &mut |id| {
+                        found |= targets.contains(&id);
+                    });
+                });
+            }
+        }
+    };
+    for &referenced in buffer.references.keys() {
+        check(referenced);
+    }
+    state_reads(world, graphics, &mut check);
+    found
+}
+
+/// Closes the recorded commands of every graphics that write `entity` through a material.
+pub(crate) fn close_writers(app: &mut App, entity: Entity) -> Result<()> {
+    let writers: Vec<Entity> =
+        app.world_mut()
+            .resource_scope(|world, mut buffers: Mut<CommandBuffers>| {
+                buffers.0.update_archetypes(world);
+                let world: &World = world;
+                buffers
+                    .0
+                    .iter_manual(world)
+                    .filter(|&(graphics, buffer)| writes_to(world, graphics, buffer, entity))
+                    .map(|(graphics, _)| graphics)
+                    .collect()
+            });
+    for graphics in writers {
+        crate::graphics::close(app, graphics)?;
+    }
+    Ok(())
 }
 
 /// Whether recorded commands of any graphics refer to `entity`.

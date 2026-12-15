@@ -113,6 +113,46 @@ fn bind_struct(
     p_buffers: &mut Query<&mut Buffer>,
     p_images: &mut Query<&mut PImage>,
 ) -> Result<()> {
+    let wrong_type = || {
+        ProcessingError::InvalidArgument(format!(
+            "`{name}` must be a `particles::{type_name}` uniform"
+        ))
+    };
+    // checked whole before anything is bound, so a failed set leaves the shader as it was
+    for (suffix, buffer) in buffers {
+        let binding = format!("{name}_{suffix}");
+        let category = shader
+            .reflection()
+            .parameter(&binding)
+            .map(|p| p.category())
+            .ok_or_else(|| ProcessingError::UnknownShaderProperty(binding.clone()))?;
+        if !matches!(category, ParameterCategory::Storage { .. }) {
+            return Err(ProcessingError::InvalidArgument(format!(
+                "property `{binding}` expects {category:?}, got Buffer",
+            )));
+        }
+        p_buffers
+            .get(*buffer)
+            .map_err(|_| ProcessingError::BufferNotFound)?;
+    }
+    let reflected = values
+        .iter()
+        .map(|(field, value)| Ok((*field, shader_value_to_reflect(value)?)))
+        .collect::<Result<Vec<_>>>()?;
+    {
+        let param = shader
+            .field_mut(name)
+            .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
+        let ReflectMut::Struct(fields) = param.reflect_mut() else {
+            return Err(wrong_type());
+        };
+        if reflected
+            .iter()
+            .any(|(field, _)| fields.field_mut(field).is_none())
+        {
+            return Err(wrong_type());
+        }
+    }
     for (suffix, buffer) in buffers {
         let binding = format!("{name}_{suffix}");
         apply_shader_value(
@@ -123,20 +163,15 @@ fn bind_struct(
             p_images,
         )?;
     }
-    let wrong_type = || {
-        ProcessingError::InvalidArgument(format!(
-            "`{name}` must be a `particles::{type_name}` uniform"
-        ))
-    };
     let param = shader
         .field_mut(name)
         .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
     let ReflectMut::Struct(fields) = param.reflect_mut() else {
         return Err(wrong_type());
     };
-    for (field, value) in values {
+    for (field, value) in &reflected {
         let target = fields.field_mut(field).ok_or_else(wrong_type)?;
-        apply_field_coerced(target, &*shader_value_to_reflect(value)?);
+        apply_field_coerced(target, &**value);
     }
     Ok(())
 }

@@ -57,6 +57,38 @@ pub fn resolve(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
     }
 }
 
+/// The textures a PBR material's asset samples, such as those a glTF file gave it.
+pub fn material_textures(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
+    let Some(handle) = world.get::<UntypedMaterial>(entity).and_then(|material| {
+        material
+            .0
+            .clone()
+            .try_typed::<crate::render::material::ProcessingExtendedMaterial>()
+            .ok()
+    }) else {
+        return;
+    };
+    let Some(material) = world
+        .resource::<Assets<crate::render::material::ProcessingExtendedMaterial>>()
+        .get(&handle)
+    else {
+        return;
+    };
+    let base = &material.base;
+    for texture in [
+        &base.base_color_texture,
+        &base.emissive_texture,
+        &base.metallic_roughness_texture,
+        &base.normal_map_texture,
+        &base.occlusion_texture,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        f(Id::Image(texture.id()));
+    }
+}
+
 /// What a piece of work reads and writes.
 #[derive(Default, Debug)]
 pub struct Access {
@@ -81,6 +113,7 @@ impl Access {
 
     /// What the shader bindings `owner` carries read and write.
     pub fn bindings(&mut self, world: &World, owner: Entity) {
+        material_textures(world, owner, &mut |id| self.reads.push(id));
         let Some(bindings) = world.get::<MaterialBindings>(owner) else {
             return;
         };
@@ -201,6 +234,7 @@ pub fn read(app: &mut App, entity: Entity, current: impl FnOnce(&World) -> bool)
 /// Call before recording an instanced draw of `particles`: their instances are packed before any
 /// camera runs, so queued work writing them renders first.
 pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
+    crate::uses::close_writers(app, particles)?;
     let world = app.world();
     let mut access = Access::default();
     access.read(world, particles);
