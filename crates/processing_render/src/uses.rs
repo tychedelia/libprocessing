@@ -265,15 +265,6 @@ pub fn close_users(app: &mut App, entity: Entity, except: Option<Entity>) -> Res
     Ok(())
 }
 
-/// Whether a queued pass draws `graphics` as an image.
-pub fn graphics_read_by_queued(world: &World, graphics: Entity) -> bool {
-    let queued = world.resource::<QueuedUses>();
-    queued.contains(graphics)
-        || world
-            .get::<crate::graphics::GraphicsSurface>(graphics)
-            .is_some_and(|surface| queued.contains(surface.0))
-}
-
 /// Closes the recorded commands of every other graphics that draw `graphics` as an image.
 pub fn close_graphics_users(app: &mut App, graphics: Entity) -> Result<()> {
     close_users(app, graphics, Some(graphics))?;
@@ -337,57 +328,6 @@ fn queued_use_old(app: &mut App, entity: Entity) -> Result<bool> {
     let pending = world.resource::<crate::compute_camera::PendingCompute>();
     let used = |entity: Entity| queued.contains(entity) || pending.contains(entity);
     Ok(used(entity) || surface.is_some_and(used))
-}
-
-/// Where a kernel dispatched now has to run.
-pub struct KernelPlacement {
-    /// Something it binds is a graphics with queued commands, which have to render first.
-    pub pump: bool,
-    /// Something queued uses what it binds, so it runs after that in the next update.
-    pub queue: bool,
-    pub touches: Vec<Entity>,
-}
-
-/// Closes the recorded commands that use what `shader` binds and decides where its dispatch runs.
-pub fn kernel_placement(app: &mut App, shader: Entity) -> Result<KernelPlacement> {
-    let world = app.world();
-    let mut touches = Vec::new();
-    if let Some(bindings) = world.get::<MaterialBindings>(shader) {
-        for bound in bindings.entities() {
-            expand(world, bound, |entity| touches.push(entity));
-        }
-    }
-    if let Some(compute) = world.get::<crate::compute::Compute>(shader) {
-        touches.extend(compute.mesh_bindings.values().map(|binding| match binding {
-            crate::compute::MeshBindingRef::Attribute { geom, .. }
-            | crate::compute::MeshBindingRef::Index { geom } => *geom,
-        }));
-    }
-    for &entity in &touches {
-        close_writers_and_users(app, entity)?;
-    }
-    crate::graphics::publish_read(app, None, &touches)?;
-    let mut canvases = app.world_mut().query::<(
-        &crate::graphics::GraphicsSurface,
-        Has<crate::graphics::Queued>,
-    )>();
-    let world = app.world();
-    let pump = touches.iter().any(|&entity| {
-        canvases
-            .iter(world)
-            .any(|(surface, canvas_queued)| canvas_queued && surface.0 == entity)
-    });
-    let queued = world.resource::<QueuedUses>();
-    let pending = world.resource::<crate::compute_camera::PendingCompute>();
-    let queue = !pump
-        && touches
-            .iter()
-            .any(|&entity| queued.contains(entity) || pending.contains(entity));
-    Ok(KernelPlacement {
-        pump,
-        queue,
-        touches,
-    })
 }
 
 /// Call before moving `entity`; a graphics' view is read at close, anything else's at draw.

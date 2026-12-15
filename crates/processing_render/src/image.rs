@@ -1117,9 +1117,6 @@ pub fn flush_uploads(app: &mut App) -> Result<()> {
 
 /// Call before a CPU write to `entity`; true means it must go through `queue_cpu_writes`.
 pub fn before_cpu_write(app: &mut App, entity: Entity) -> Result<bool> {
-    if !crate::uses::queued_use(app, entity)? {
-        return Ok(false);
-    }
     let handle = app
         .world()
         .get::<Image>(entity)
@@ -1132,14 +1129,19 @@ pub fn before_cpu_write(app: &mut App, entity: Entity) -> Result<bool> {
         .resource::<RenderAssets<GpuImage>>()
         .get(&handle)
         .is_some();
-    if !prepared {
-        crate::graphics::pump(app);
-        return Ok(false);
+    match crate::access::write(app, entity, prepared)? {
+        crate::access::WritePlan::Now => Ok(false),
+        crate::access::WritePlan::Pump => {
+            crate::graphics::pump(app);
+            Ok(false)
+        }
+        crate::access::WritePlan::Ordered { .. } => {
+            // writes made before the queued work used the image belong ahead of it
+            sync_gpu(app, entity)?;
+            crate::compute_camera::seal(app, entity);
+            Ok(true)
+        }
     }
-    // writes made before the queued work used the image belong ahead of it
-    sync_gpu(app, entity)?;
-    crate::compute_camera::seal(app, entity);
-    Ok(true)
 }
 
 /// Sends an image's pending CPU writes to the GPU after everything queued so far.

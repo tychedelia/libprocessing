@@ -756,7 +756,6 @@ pub fn graphics_readback(graphics_entity: Entity) -> error::Result<Vec<LinearRgb
 /// Update the graphics surface with new pixel data.
 pub fn graphics_update(graphics_entity: Entity, pixels: &[LinearRgba]) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, graphics_entity)?;
         let size = app
             .world()
             .get::<graphics::Graphics>(graphics_entity)
@@ -795,10 +794,7 @@ pub fn graphics_set_pixel(
     y: i64,
     color: LinearRgba,
 ) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch(app, graphics_entity)?;
-        graphics::set_pixel(app, graphics_entity, x, y, color)
-    })
+    app_mut(|app| graphics::set_pixel(app, graphics_entity, x, y, color))
 }
 
 /// Write a block of physical pixels at (`x`, `y`); parts outside the surface are dropped.
@@ -810,10 +806,7 @@ pub fn graphics_update_region(
     height: u32,
     pixels: &[LinearRgba],
 ) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch(app, graphics_entity)?;
-        graphics::write_region(app, graphics_entity, x, y, width, height, pixels)
-    })
+    app_mut(|app| graphics::write_region(app, graphics_entity, x, y, width, height, pixels))
 }
 
 /// Set the color mode for a graphics entity.
@@ -1407,7 +1400,9 @@ pub fn image_copy(entity: Entity) -> error::Result<Entity> {
 pub fn image_apply_filter(entity: Entity, filter_entity: Entity) -> error::Result<()> {
     use render::filter::builtin;
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        if access::write(app, entity, false)? == access::WritePlan::Pump {
+            graphics::pump(app);
+        }
         image::check_loaded(app.world(), entity)?;
         render::filter::apply_to_image(app, entity, filter_entity)?;
 
@@ -1453,7 +1448,9 @@ pub fn image_size(entity: Entity) -> error::Result<(u32, u32)> {
 /// render target (which is flushed first so its latest content is copied).
 pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, dst)?;
+        if access::write(app, dst, false)? == access::WritePlan::Pump {
+            graphics::pump(app);
+        }
         image::check_loaded(app.world(), dst)?;
         if !src_is_graphics {
             image::check_loaded(app.world(), src)?;
@@ -2919,22 +2916,24 @@ fn buffer_write_range(
                 data.len()
             )));
         }
-        if uses::queued_use(app, entity)? {
-            let on_gpu = app
-                .sub_app(bevy::render::RenderApp)
-                .world()
-                .resource::<bevy::render::render_asset::RenderAssets<
-                    bevy::render::storage::GpuShaderBuffer,
-                >>()
-                .get(&handle)
-                .is_some();
-            if on_gpu && offset.is_multiple_of(4) && data.len().is_multiple_of(4) {
-                let gpu_writes = uses::written_by_queued(app.world(), entity);
+        let on_gpu = app
+            .sub_app(bevy::render::RenderApp)
+            .world()
+            .resource::<bevy::render::render_asset::RenderAssets<
+                bevy::render::storage::GpuShaderBuffer,
+            >>()
+            .get(&handle)
+            .is_some();
+        let orderable = on_gpu && offset.is_multiple_of(4) && data.len().is_multiple_of(4);
+        match access::write(app, entity, orderable)? {
+            access::WritePlan::Now => {}
+            access::WritePlan::Pump => graphics::pump(app),
+            access::WritePlan::Ordered { after_gpu_writes } => {
                 let mut buffer = app
                     .world_mut()
                     .get_mut::<compute::Buffer>(entity)
                     .ok_or(error::ProcessingError::BufferNotFound)?;
-                if gpu_writes {
+                if after_gpu_writes {
                     buffer.synced = false;
                 }
                 let synced = buffer.synced;
@@ -2950,7 +2949,6 @@ fn buffer_write_range(
                 compute_camera::queue_buffer_write(app, entity, handle, offset, data, synced);
                 return Ok(());
             }
-            graphics::pump(app);
         }
         let write = (handle, offset, data);
         let on_gpu = app
@@ -3036,7 +3034,13 @@ pub fn shader_set(
 ) -> error::Result<()> {
     let name = name.into();
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        if app
+            .world()
+            .get::<render::material::UntypedMaterial>(entity)
+            .is_some()
+        {
+            access::edit_material(app, entity)?;
+        }
         let handled = app
             .world_mut()
             .run_system_cached_with(
@@ -3073,9 +3077,8 @@ pub fn compute_set(
 
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
-        let placement = uses::kernel_placement(app, entity)?;
-        access::check_kernel(app.world(), entity, placement.queue);
-        if placement.pump {
+        let (plan, touches) = access::dispatch(app, entity)?;
+        if plan == access::WritePlan::Pump {
             graphics::pump(app);
         }
         let kernel = kernel_dispatch(app, entity, [x, y, z])?;
@@ -3085,7 +3088,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .run_system_cached_with(compute::check, kernel.clone())
                 .unwrap()
         };
-        let mut queued = placement.queue;
+        let mut queued = matches!(plan, access::WritePlan::Ordered { .. });
         match ready(app) {
             Err(
                 error::ProcessingError::PipelineNotReady(_)
@@ -3099,7 +3102,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
             result => result?,
         }
         if queued {
-            compute_camera::queue_kernel(app, entity, kernel, &placement.touches);
+            compute_camera::queue_kernel(app, entity, kernel, &touches);
         } else {
             // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;
@@ -3109,7 +3112,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .unwrap()?;
         }
         if !queued {
-            compute::invalidate(app.world_mut(), &placement.touches);
+            compute::invalidate(app.world_mut(), &touches);
         }
         Ok(())
     })

@@ -1227,7 +1227,7 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
     };
     let (size, format) = (graphics.size, graphics.texture_format);
     // a queue write lands before every pass still queued
-    if is_queued(app, entity) || crate::uses::graphics_read_by_queued(app.world(), entity) {
+    if crate::access::write(app, entity, false)? == crate::access::WritePlan::Pump {
         pump(app);
     }
     let texture = view_target(app, entity)?.main_texture().clone();
@@ -1507,7 +1507,7 @@ pub fn write_region(
         graphics.dirty = Some(graphics.dirty.map_or(rect, |d| d.union(rect)));
         return Ok(());
     }
-    if is_queued(app, entity) || crate::uses::graphics_read_by_queued(app.world(), entity) {
+    if crate::access::write(app, entity, false)? == crate::access::WritePlan::Pump {
         pump(app);
     }
     app.world_mut().entity_mut(entity).insert(Unpublished);

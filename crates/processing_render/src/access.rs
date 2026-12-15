@@ -132,6 +132,81 @@ pub fn edit_mesh(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
+/// Where a write to GPU data goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WritePlan {
+    /// Nothing queued touches it: write now.
+    Now,
+    /// Queued work touches it: write after that work, in the next update. `after_gpu_writes` when
+    /// queued work may also write it, so its CPU copy can't stand in for the parts not written.
+    Ordered { after_gpu_writes: bool },
+    /// Queued work touches it and the write can't be ordered: render that work first.
+    Pump,
+}
+
+/// Call before writing `entity` on the GPU; `orderable` if the write can run as ordered work.
+pub fn write(app: &mut App, entity: Entity, orderable: bool) -> Result<WritePlan> {
+    let conflicts = conflicts(app, &[], &[entity])?;
+    Ok(plan(conflicts, orderable))
+}
+
+fn plan(conflicts: Conflicts, orderable: bool) -> WritePlan {
+    if !conflicts.any() {
+        WritePlan::Now
+    } else if orderable {
+        WritePlan::Ordered {
+            after_gpu_writes: conflicts.writers,
+        }
+    } else {
+        WritePlan::Pump
+    }
+}
+
+/// Where a dispatch of the kernel `shader` runs, and the entities it binds.
+pub fn dispatch(app: &mut App, shader: Entity) -> Result<(WritePlan, Vec<Entity>)> {
+    let world = app.world();
+    let mut touches = Vec::new();
+    if let Some(bindings) = world.get::<MaterialBindings>(shader) {
+        for (entities, _) in bindings.iter() {
+            for &bound in entities {
+                crate::uses::expand(world, bound, |entity| touches.push(entity));
+            }
+        }
+    }
+    if let Some(compute) = world.get::<Compute>(shader) {
+        touches.extend(
+            compute
+                .mesh_bindings
+                .values()
+                .map(|binding| match *binding {
+                    crate::compute::MeshBindingRef::Attribute { geom, .. }
+                    | crate::compute::MeshBindingRef::Index { geom } => geom,
+                }),
+        );
+    }
+    for &entity in &touches {
+        crate::uses::close_writers_and_users(app, entity)?;
+    }
+    crate::graphics::publish_read(app, None, &touches)?;
+    let world = app.world_mut();
+    let mut canvases = world.query::<(
+        &crate::graphics::GraphicsSurface,
+        Has<crate::graphics::Queued>,
+    )>();
+    let world = app.world();
+    // a kernel binding a canvas still drawing waits for it to render
+    let drawing = touches.iter().any(|&entity| {
+        canvases
+            .iter(world)
+            .any(|(surface, queued)| queued && surface.0 == entity)
+    });
+    if drawing {
+        return Ok((WritePlan::Pump, touches));
+    }
+    let conflicts = overlap(world.resource::<QueuedAccess>(), &kernel(world, shader));
+    Ok((plan(conflicts, true), touches))
+}
+
 /// Call before changing what recorded draws of `entity` read when their pass closes.
 pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
     crate::uses::close_writers_and_users(app, entity)
@@ -270,18 +345,5 @@ pub(crate) fn check_against(app: &mut App, entity: Entity, old: bool, what: &str
         warn!("access oracle: {what} on {entity} conflicts by the old check only");
     } else if new && !old {
         info!("access oracle: {what} on {entity} conflicts by the new check only");
-    }
-}
-
-/// Logs where the old kernel placement and `conflicts` disagree, when `PROCESSING_ACCESS_ORACLE` is set.
-pub(crate) fn check_kernel(world: &World, shader: Entity, old: bool) {
-    if std::env::var_os("PROCESSING_ACCESS_ORACLE").is_none() {
-        return;
-    }
-    let new = overlap(world.resource::<QueuedAccess>(), &kernel(world, shader)).any();
-    if old && !new {
-        warn!("access oracle: kernel {shader} queues by the old check only");
-    } else if new && !old {
-        info!("access oracle: kernel {shader} queues by the new check only");
     }
 }
