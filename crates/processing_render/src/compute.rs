@@ -81,10 +81,11 @@ pub(crate) fn write_cpu(
     Ok(())
 }
 
-/// Sends the CPU writes waiting in `entities`, or in every buffer, to the GPU.
-pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
+type PendingWrite = (Handle<ShaderBuffer>, u64, Vec<u8>);
+
+fn take_pending(world: &mut World, entities: Option<&[Entity]>) -> Vec<PendingWrite> {
     let waiting: Vec<Entity> = {
-        let pending = &app.world().resource::<PendingUploads>().0;
+        let pending = &world.resource::<PendingUploads>().0;
         match entities {
             Some(entities) => entities
                 .iter()
@@ -94,20 +95,17 @@ pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
             None => pending.iter().copied().collect(),
         }
     };
+    let mut writes = Vec::with_capacity(waiting.len());
     for entity in waiting {
-        app.world_mut()
-            .resource_mut::<PendingUploads>()
-            .0
-            .remove(&entity);
-        let Some(mut buffer) = app.world_mut().get_mut::<Buffer>(entity) else {
+        world.resource_mut::<PendingUploads>().0.remove(&entity);
+        let Some(mut buffer) = world.get_mut::<Buffer>(entity) else {
             continue;
         };
         let Some((start, end)) = buffer.pending.take() else {
             continue;
         };
         let handle = buffer.handle.clone();
-        let Some(bytes) = app
-            .world()
+        let Some(bytes) = world
             .resource::<Assets<ShaderBuffer>>()
             .get(&handle)
             .and_then(shader_buffer_bytes)
@@ -115,11 +113,42 @@ pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
         else {
             continue;
         };
-        let write = (handle, start, bytes);
-        app.sub_app_mut(bevy::render::RenderApp)
-            .world_mut()
-            .run_system_cached_with(write_buffer_gpu, &write)
+        writes.push((handle, start, bytes));
+    }
+    writes
+}
+
+/// Sends the CPU writes waiting in `entities`, or in every buffer, to the GPU now.
+pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
+    let writes = take_pending(app.world_mut(), entities);
+    let render_world = app.sub_app_mut(bevy::render::RenderApp).world_mut();
+    for write in &writes {
+        render_world
+            .run_system_cached_with(write_buffer_gpu, write)
             .unwrap();
+    }
+}
+
+/// The CPU writes an update sends to the GPU before its passes run.
+#[derive(Resource, Default)]
+pub(crate) struct UpdateUploads(Vec<PendingWrite>);
+
+pub(crate) fn extract_uploads(
+    mut main_world: ResMut<bevy::render::MainWorld>,
+    mut uploads: ResMut<UpdateUploads>,
+) {
+    uploads.0 = take_pending(&mut main_world, None);
+}
+
+pub(crate) fn write_uploads(
+    mut uploads: ResMut<UpdateUploads>,
+    gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    render_queue: Res<RenderQueue>,
+) {
+    for (handle, offset, data) in uploads.0.drain(..) {
+        if let Some(gpu_buffer) = gpu_buffers.get(&handle) {
+            render_queue.write_buffer(&gpu_buffer.buffer, offset, &data);
+        }
     }
 }
 

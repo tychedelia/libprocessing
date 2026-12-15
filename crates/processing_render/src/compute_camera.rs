@@ -8,7 +8,7 @@ use bevy::{
     math::URect,
     prelude::*,
     render::{
-        RenderApp,
+        ExtractSchedule, Render, RenderApp, RenderSystems,
         camera::CameraRenderGraph,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
@@ -32,10 +32,20 @@ impl Plugin for ComputeCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ComputeCameras>()
             .init_resource::<OpenWrites>()
-            .add_plugins(ExtractComponentPlugin::<QueuedCompute>::default());
+            .add_plugins(ExtractComponentPlugin::<QueuedCompute>::default())
+            .add_systems(First, clear_unclaimed)
+            .add_systems(Last, (stage_open_writes, rendered).chain());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
+                .init_resource::<crate::compute::UpdateUploads>()
                 .add_schedule(Schedule::new(ComputeGraph))
+                .add_systems(ExtractSchedule, crate::compute::extract_uploads)
+                .add_systems(
+                    Render,
+                    crate::compute::write_uploads
+                        .in_set(RenderSystems::PrepareResources)
+                        .after(RenderSystems::PrepareAssets),
+                )
                 .add_systems(ComputeGraph, run_compute);
         }
     }
@@ -393,7 +403,7 @@ fn staged(world: &World, write: OpenWrite) -> processing_core::error::Result<Com
 }
 
 /// Stages every open write.
-pub(crate) fn stage_open_writes(world: &mut World) {
+fn stage_open_writes(world: &mut World) {
     let open: Vec<(Entity, Entity, usize)> = world
         .resource::<OpenWrites>()
         .0
@@ -405,15 +415,17 @@ pub(crate) fn stage_open_writes(world: &mut World) {
     }
 }
 
-/// Every compute camera has run.
-pub(crate) fn rendered(world: &mut World) {
-    let mut cameras = world.resource_mut::<ComputeCameras>();
-    let used: Vec<Entity> = cameras.pool[..cameras.used].to_vec();
+/// The work queued so far renders in this update, so later work claims cameras afresh.
+fn rendered(mut cameras: ResMut<ComputeCameras>) {
     cameras.used = 0;
     cameras.open = None;
-    for camera in used {
-        if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
-            queued.0.clear();
+}
+
+/// Drops the work of cameras the last update ran and nothing has claimed since.
+fn clear_unclaimed(cameras: Res<ComputeCameras>, mut queued: Query<&mut QueuedCompute>) {
+    for &camera in &cameras.pool[cameras.used..] {
+        if let Ok(mut work) = queued.get_mut(camera) {
+            work.0.clear();
         }
     }
 }

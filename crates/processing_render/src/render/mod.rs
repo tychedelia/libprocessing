@@ -1747,8 +1747,10 @@ pub fn clear_flush_transients(
 }
 
 /// A draw transient a queued pass still uses, despawned once that pass has rendered.
-#[derive(Component)]
-pub struct Retired;
+#[derive(Component, Default)]
+pub struct Retired {
+    rendering: bool,
+}
 
 /// A new draw starts without its queued draw's transients, which live until they render.
 pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
@@ -1760,18 +1762,23 @@ pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
         world
             .entity_mut(entity)
             .remove::<DrawTransient>()
-            .insert(Retired);
+            .insert(Retired::default());
     }
 }
 
-/// Despawns the retired transients once the update that renders their passes has run.
-pub fn despawn_retired(world: &mut World) {
-    let retired: Vec<Entity> = world
-        .query_filtered::<Entity, With<Retired>>()
-        .iter(world)
-        .collect();
-    for entity in retired {
-        world.despawn(entity);
+/// The retired transients render in this update.
+pub fn retired_rendering(mut retired: Query<&mut Retired>) {
+    for mut retired in &mut retired {
+        retired.rendering = true;
+    }
+}
+
+/// Despawns the transients the last update rendered.
+pub fn despawn_retired(mut commands: Commands, retired: Query<(Entity, &Retired)>) {
+    for (entity, retired) in &retired {
+        if retired.rendering {
+            commands.entity(entity).despawn();
+        }
     }
 }
 

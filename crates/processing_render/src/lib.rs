@@ -136,8 +136,24 @@ impl Plugin for ProcessingRenderPlugin {
             .init_resource::<uses::ClosedUsers>()
             .init_resource::<compute::PendingUploads>()
             .init_resource::<render::pool::BatchMaterials>()
-            .add_systems(First, activate_cameras)
-            .add_systems(Last, unqueue)
+            .add_systems(
+                First,
+                (
+                    activate_cameras,
+                    uses::dependencies_changed,
+                    render::despawn_retired,
+                    destroy::run_pending,
+                ),
+            )
+            .add_systems(
+                Last,
+                (
+                    unqueue,
+                    uses::rendered,
+                    particles::rendered,
+                    render::retired_rendering,
+                ),
+            )
             .add_systems(
                 Update,
                 (

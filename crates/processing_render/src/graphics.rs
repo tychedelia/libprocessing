@@ -1052,15 +1052,7 @@ impl QueueOrder {
 
 /// Renders the queued graphics.
 pub fn pump(app: &mut App) {
-    crate::uses::dependencies_changed(app.world_mut());
-    crate::compute::upload_pending(app, None);
-    crate::compute_camera::stage_open_writes(app.world_mut());
     app.update();
-    crate::uses::rendered(app.world_mut());
-    crate::compute_camera::rendered(app.world_mut());
-    crate::particles::rendered(app.world_mut());
-    crate::render::despawn_retired(app.world_mut());
-    crate::destroy::run_pending(app.world_mut());
 }
 
 /// Renders the queued graphics, if there are any.
