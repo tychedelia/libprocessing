@@ -134,6 +134,7 @@ impl Plugin for ProcessingRenderPlugin {
             .init_resource::<access::QueuedAccess>()
             .init_resource::<uses::CommandBuffers>()
             .init_resource::<uses::ClosedUsers>()
+            .init_resource::<compute::PendingUploads>()
             .init_resource::<render::pool::BatchMaterials>()
             .add_systems(First, activate_cameras)
             .add_systems(Last, unqueue)
@@ -2980,6 +2981,8 @@ fn buffer_write_range(
             access::WritePlan::Now => {}
             access::WritePlan::Pump => graphics::pump(app),
             access::WritePlan::Ordered { after_gpu_writes } => {
+                // writes made before the queued work used the buffer belong ahead of it
+                compute::upload_pending(app, Some(&[entity]));
                 let mut buffer = app
                     .world_mut()
                     .get_mut::<compute::Buffer>(entity)
@@ -3000,6 +3003,14 @@ fn buffer_write_range(
                 compute_camera::queue_buffer_write(app, entity, handle, offset, data, synced);
                 return Ok(());
             }
+        }
+        let synced = app
+            .world()
+            .get::<compute::Buffer>(entity)
+            .ok_or(error::ProcessingError::BufferNotFound)?
+            .synced;
+        if on_gpu && synced {
+            return compute::write_cpu(app.world_mut(), entity, offset, &data);
         }
         let write = (handle, offset, data);
         let on_gpu = app
@@ -3158,6 +3169,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
         } else {
             // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;
+            compute::upload_pending(app, None);
             app.sub_app_mut(bevy::render::RenderApp)
                 .world_mut()
                 .run_system_cached_with(compute::dispatch, kernel)

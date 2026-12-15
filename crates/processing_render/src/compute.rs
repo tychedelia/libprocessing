@@ -43,6 +43,84 @@ pub struct Buffer {
     pub size: u64,
     pub(crate) synced: bool,
     pub(crate) bound_rw: bool,
+    /// Bytes written to the CPU copy and not yet to the GPU.
+    pub(crate) pending: Option<(u64, u64)>,
+}
+
+/// Buffers with CPU writes waiting to go to the GPU.
+#[derive(Resource, Default)]
+pub(crate) struct PendingUploads(bevy::ecs::entity::EntityHashSet);
+
+/// Writes `data` at `offset` into buffer `entity`'s current CPU copy, to reach the GPU at the next
+/// `upload_pending`.
+pub(crate) fn write_cpu(
+    world: &mut World,
+    entity: Entity,
+    offset: u64,
+    data: &[u8],
+) -> ProcessingResult<()> {
+    let handle = world
+        .get::<Buffer>(entity)
+        .ok_or(ProcessingError::BufferNotFound)?
+        .handle
+        .clone();
+    let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
+    let asset = buffers
+        .get_mut_untracked(handle.id())
+        .ok_or(ProcessingError::BufferNotFound)?;
+    patch_asset(asset, offset, data)?;
+    let end = offset + data.len() as u64;
+    let mut buffer = world
+        .get_mut::<Buffer>(entity)
+        .ok_or(ProcessingError::BufferNotFound)?;
+    buffer.pending = Some(match buffer.pending {
+        Some((start, stop)) => (start.min(offset), stop.max(end)),
+        None => (offset, end),
+    });
+    world.resource_mut::<PendingUploads>().0.insert(entity);
+    Ok(())
+}
+
+/// Sends the CPU writes waiting in `entities`, or in every buffer, to the GPU.
+pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
+    let waiting: Vec<Entity> = {
+        let pending = &app.world().resource::<PendingUploads>().0;
+        match entities {
+            Some(entities) => entities
+                .iter()
+                .copied()
+                .filter(|entity| pending.contains(entity))
+                .collect(),
+            None => pending.iter().copied().collect(),
+        }
+    };
+    for entity in waiting {
+        app.world_mut()
+            .resource_mut::<PendingUploads>()
+            .0
+            .remove(&entity);
+        let Some(mut buffer) = app.world_mut().get_mut::<Buffer>(entity) else {
+            continue;
+        };
+        let Some((start, end)) = buffer.pending.take() else {
+            continue;
+        };
+        let handle = buffer.handle.clone();
+        let Some(bytes) = app
+            .world()
+            .resource::<Assets<ShaderBuffer>>()
+            .get(&handle)
+            .and_then(shader_buffer_bytes)
+            .map(|bytes| bytes[start as usize..end as usize].to_vec())
+        else {
+            continue;
+        };
+        let write = (handle, start, bytes);
+        app.sub_app_mut(bevy::render::RenderApp)
+            .world_mut()
+            .run_system_cached_with(write_buffer_gpu, &write)
+            .unwrap();
+    }
 }
 
 fn readback_buffer(device: &RenderDevice, size: u64) -> WgpuBuffer {
@@ -71,6 +149,7 @@ pub fn create_buffer(
             size,
             synced: true,
             bound_rw: false,
+            pending: None,
         })
         .id()
 }
@@ -91,6 +170,7 @@ pub fn create_buffer_with_usage(
             size,
             synced: true,
             bound_rw: false,
+            pending: None,
         })
         .id()
 }
@@ -110,6 +190,7 @@ pub fn create_buffer_with_data(
             size,
             synced: true,
             bound_rw: false,
+            pending: None,
         })
         .id()
 }

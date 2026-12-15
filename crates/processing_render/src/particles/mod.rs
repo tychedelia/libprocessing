@@ -461,6 +461,7 @@ fn make_buffer_with_usage(
             size: byte_size,
             synced: true,
             bound_rw: false,
+            pending: None,
         })
         .id()
 }
