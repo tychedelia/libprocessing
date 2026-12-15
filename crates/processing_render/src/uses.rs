@@ -6,16 +6,6 @@ use crate::{
     shader_value::ShaderValue,
 };
 
-/// `entity` and the buffers it stands for when bound.
-pub(crate) fn expand(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
-    f(entity);
-    if let Some(grid) = world.get::<crate::particles::grid::Grid>(entity) {
-        f(grid.offsets);
-        f(grid.cursor);
-        f(grid.sorted);
-    }
-}
-
 /// The entities a material reads besides its own asset, by uniform name, and whether its shader can
 /// write them.
 #[derive(Component, Default)]
@@ -58,73 +48,24 @@ impl MaterialBindings {
             .values()
             .map(|(entities, writes)| (entities.as_slice(), *writes))
     }
-
-    fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.0
-            .values()
-            .flat_map(|(entities, _)| entities.iter().copied())
-    }
 }
 
-/// The entities a draw referring to `entity` reads besides `entity` itself.
-pub(crate) fn read_through(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
-    if let Some(bindings) = world.get::<MaterialBindings>(entity) {
-        for bound in bindings.entities() {
-            expand(world, bound, &mut f);
-        }
-    }
-    if let Some(particles) = world.get::<crate::particles::Particles>(entity) {
-        particles.buffers.values().copied().for_each(&mut f);
-        if let Some(connectivity) = particles.connectivity {
-            f(connectivity.index_buffer);
-            f(connectivity.indirect_buffer);
-        }
-        if let Some(lists) = particles.neighbor_lists {
-            f(lists.neighbors);
-            f(lists.count);
-        }
-    }
-}
-
-/// What the style `graphics` carries reads at render, though no command names it.
-pub(crate) fn state_reads(world: &World, graphics: Entity, mut f: impl FnMut(Entity)) {
-    let Some(state) = world.get::<crate::render::RenderState>(graphics) else {
-        return;
-    };
-    for style in state.style.all() {
-        if let crate::render::material::MaterialKey::Custom { entity, .. } = style.material_key {
-            f(entity);
-            read_through(world, entity, &mut f);
-        }
-        if let crate::render::style::Fill::Buffer(entity) = style.fill {
-            f(entity);
-        }
-        if let Some(entity) = style.texture {
-            f(entity);
-        }
-    }
-}
-
-/// Whether the commands `graphics` has recorded read `entity` at render.
-fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: Entity) -> bool {
+/// Whether the commands `graphics` has recorded use any of `targets`, or write one when
+/// `writes_only`.
+fn uses_any(
+    world: &World,
+    graphics: Entity,
+    buffer: &CommandBuffer,
+    targets: &[crate::access::Id],
+    writes_only: bool,
+) -> bool {
     if buffer.commands.is_empty() {
         return false;
     }
-    let mut targets = Vec::new();
-    crate::access::resolve(world, entity, &mut |id| targets.push(id));
     let mut found = false;
-    let mut check = |read: Entity| {
-        if !found {
-            let mut test = |id| found |= targets.contains(&id);
-            crate::access::resolve(world, read, &mut test);
-            crate::access::material_textures(world, read, &mut test);
-        }
-    };
-    for &referenced in buffer.references.keys() {
-        check(referenced);
-        read_through(world, referenced, &mut check);
-    }
-    state_reads(world, graphics, &mut check);
+    crate::access::recorded_uses(world, graphics, buffer, &mut |dep| {
+        found |= (dep.writes || !writes_only) && targets.contains(&dep.id);
+    });
     found
 }
 
@@ -159,7 +100,7 @@ pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>, p
 /// Records what a queued filter pass of `shader` over `graphics` reads and writes.
 pub(crate) fn queue_bindings(world: &mut World, shader: Entity, graphics: Entity) {
     let mut access = crate::access::Access::default();
-    access.bindings(world, shader);
+    access.use_entity(world, shader);
     access.reads.push(crate::access::Id::Entity(graphics));
     access.writes.push(crate::access::Id::Entity(graphics));
     world
@@ -177,8 +118,15 @@ impl FromWorld for CommandBuffers {
     }
 }
 
-/// The graphics but `except` whose recorded commands refer to `entity`.
-fn users(world: &mut World, entity: Entity, except: Option<Entity>) -> Vec<Entity> {
+/// The graphics but `except` whose recorded commands use `entity`, or write it when `writes_only`.
+fn users(
+    world: &mut World,
+    entity: Entity,
+    except: Option<Entity>,
+    writes_only: bool,
+) -> Vec<Entity> {
+    let mut targets = Vec::new();
+    crate::access::resolve(world, entity, &mut |id| targets.push(id));
     world.resource_scope(|world, mut buffers: Mut<CommandBuffers>| {
         buffers.0.update_archetypes(world);
         let world: &World = world;
@@ -186,60 +134,16 @@ fn users(world: &mut World, entity: Entity, except: Option<Entity>) -> Vec<Entit
             .0
             .iter_manual(world)
             .filter(|&(graphics, buffer)| {
-                Some(graphics) != except && refers_to(world, graphics, buffer, entity)
+                Some(graphics) != except && uses_any(world, graphics, buffer, &targets, writes_only)
             })
             .map(|(graphics, _)| graphics)
             .collect()
     })
 }
 
-/// Whether the commands `graphics` has recorded bind `entity` writable, through a material.
-fn writes_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: Entity) -> bool {
-    if buffer.commands.is_empty() {
-        return false;
-    }
-    let mut targets = Vec::new();
-    crate::access::resolve(world, entity, &mut |id| targets.push(id));
-    let mut found = false;
-    let mut check = |owner: Entity| {
-        let Some(bindings) = world.get::<MaterialBindings>(owner) else {
-            return;
-        };
-        for (entities, written) in bindings.iter() {
-            if !written {
-                continue;
-            }
-            for &bound in entities {
-                expand(world, bound, |written| {
-                    crate::access::resolve(world, written, &mut |id| {
-                        found |= targets.contains(&id);
-                    });
-                });
-            }
-        }
-    };
-    for &referenced in buffer.references.keys() {
-        check(referenced);
-    }
-    state_reads(world, graphics, &mut check);
-    found
-}
-
 /// Closes the recorded commands of every graphics that write `entity` through a material.
 pub(crate) fn close_writers(app: &mut App, entity: Entity) -> Result<()> {
-    let writers: Vec<Entity> =
-        app.world_mut()
-            .resource_scope(|world, mut buffers: Mut<CommandBuffers>| {
-                buffers.0.update_archetypes(world);
-                let world: &World = world;
-                buffers
-                    .0
-                    .iter_manual(world)
-                    .filter(|&(graphics, buffer)| writes_to(world, graphics, buffer, entity))
-                    .map(|(graphics, _)| graphics)
-                    .collect()
-            });
-    for graphics in writers {
+    for graphics in users(app.world_mut(), entity, None, true) {
         crate::graphics::close(app, graphics)?;
     }
     Ok(())
@@ -247,12 +151,12 @@ pub(crate) fn close_writers(app: &mut App, entity: Entity) -> Result<()> {
 
 /// Whether recorded commands of any graphics refer to `entity`.
 pub(crate) fn recorded(world: &mut World, entity: Entity) -> bool {
-    !users(world, entity, None).is_empty()
+    !users(world, entity, None, false).is_empty()
 }
 
 /// Closes the recorded commands of every graphics but `except` that refer to `entity`.
 pub fn close_users(app: &mut App, entity: Entity, except: Option<Entity>) -> Result<()> {
-    for graphics in users(app.world_mut(), entity, except) {
+    for graphics in users(app.world_mut(), entity, except, false) {
         crate::graphics::close(app, graphics)?;
     }
     Ok(())

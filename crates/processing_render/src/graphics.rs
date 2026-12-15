@@ -1137,7 +1137,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         .get::<crate::render::command::CommandBuffer>(entity)
         .map(|buffer| buffer.references.keys().copied().collect())
         .unwrap_or_default();
-    crate::uses::state_reads(app.world(), entity, |read| reads.push(read));
+    crate::access::carried(app.world(), entity, |read| reads.push(read));
     publish_read(app, Some(entity), &reads)?;
     make_room(app, entity)?;
     let world = app.world_mut();
@@ -1146,7 +1146,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         world.entity_mut(entity).remove::<Unpublished>();
     }
     let mut carried = Vec::new();
-    crate::uses::state_reads(world, entity, |read| carried.push(read));
+    crate::access::carried(world, entity, |read| carried.push(read));
     let index = queued_segments(world, entity)?;
     let segment = segment(world, entity, index);
     sync_segment(world, entity, segment);
@@ -1199,9 +1199,9 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
 /// Publishes the graphics other than `reader` whose output `reads` includes.
 pub(crate) fn publish_read(app: &mut App, reader: Option<Entity>, reads: &[Entity]) -> Result<()> {
     let world = app.world();
-    let mut expanded = reads.to_vec();
+    let mut expanded = Vec::new();
     for &read in reads {
-        crate::uses::read_through(world, read, |bound| expanded.push(bound));
+        crate::access::uses(world, read, &mut |dep| expanded.extend(dep.entity));
     }
     let mut behind: Vec<Entity> = expanded
         .iter()

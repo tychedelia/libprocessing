@@ -293,6 +293,8 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
         }
     }
     crate::graphics::publish_read(app, Some(graphics), &[filter])?;
+    let (reads, writes) = crate::access::touched(app.world(), filter);
+    crate::access::conflicts(app, &reads, &writes)?;
     crate::graphics::make_room(app, graphics)?;
     let pass = prepare(app, filter, format, size)?;
     crate::uses::queue_bindings(app.world_mut(), filter, graphics);
@@ -313,7 +315,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
         )
     };
     crate::graphics::publish_read(app, None, &[filter])?;
-    let (reads, mut writes) = binding_entities(app.world(), filter);
+    let (reads, mut writes) = crate::access::touched(app.world(), filter);
     writes.push(image);
     let ready = app
         .sub_app(RenderApp)
@@ -331,7 +333,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
         crate::image::sync_gpu(app, image)?;
         let pass = prepare(app, filter, format, size)?;
         let mut access = crate::access::Access::default();
-        access.bindings(app.world(), filter);
+        access.use_entity(app.world(), filter);
         access.write(app.world(), image);
         crate::compute_camera::queue_work(
             app,
@@ -355,7 +357,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
         .world_mut()
         .run_system_cached_with(run_image_pass, (texture, pass))
         .unwrap()?;
-    let written = crate::access::bindings_written(app.world(), filter);
+    let written = crate::access::kernel(app.world(), filter).writes;
     crate::compute::invalidate(app.world_mut(), &written);
     Ok(())
 }
@@ -389,21 +391,6 @@ fn bindings_ready(app: &App, filter: Entity) -> ProcessingResult<bool> {
         Err(ProcessingError::ResourceNotReady(_)) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-/// The entities the filter's bindings read, and those they write.
-fn binding_entities(world: &World, filter: Entity) -> (Vec<Entity>, Vec<Entity>) {
-    let mut reads = Vec::new();
-    let mut writes = Vec::new();
-    if let Some(bindings) = world.get::<crate::uses::MaterialBindings>(filter) {
-        for (entities, written) in bindings.iter() {
-            reads.extend_from_slice(entities);
-            if written {
-                writes.extend_from_slice(entities);
-            }
-        }
-    }
-    (reads, writes)
 }
 
 pub fn destroy(

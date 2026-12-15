@@ -26,67 +26,145 @@ pub enum Id {
     Material(UntypedAssetId),
 }
 
-/// The identities `entity` stands for when work uses it.
-pub fn resolve(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
+/// `entity`, or the members it stands for, each with its identity.
+fn identity(world: &World, entity: Entity, f: &mut impl FnMut(Entity, Id)) {
     if let Some(image) = world.get::<Image>(entity) {
-        f(Id::Image(image.handle.id()));
+        f(entity, Id::Image(image.handle.id()));
     } else if let Some(buffer) = world.get::<Buffer>(entity) {
-        f(Id::Buffer(buffer.handle.id()));
+        f(entity, Id::Buffer(buffer.handle.id()));
     } else if let Some(geometry) = world.get::<Geometry>(entity) {
-        f(Id::Mesh(geometry.handle.id()));
+        f(entity, Id::Mesh(geometry.handle.id()));
     } else if let Some(material) = world.get::<UntypedMaterial>(entity) {
-        f(Id::Material(material.0.id()));
+        f(entity, Id::Material(material.0.id()));
     } else if let Some(grid) = world.get::<Grid>(entity) {
         for buffer in [grid.offsets, grid.cursor, grid.sorted] {
-            resolve(world, buffer, f);
+            identity(world, buffer, f);
         }
     } else if let Some(particles) = world.get::<Particles>(entity) {
         for &buffer in particles.buffers.values() {
-            resolve(world, buffer, f);
+            identity(world, buffer, f);
         }
         if let Some(connectivity) = particles.connectivity {
-            resolve(world, connectivity.index_buffer, f);
-            resolve(world, connectivity.indirect_buffer, f);
+            identity(world, connectivity.index_buffer, f);
+            identity(world, connectivity.indirect_buffer, f);
         }
         if let Some(lists) = particles.neighbor_lists {
-            resolve(world, lists.neighbors, f);
-            resolve(world, lists.count, f);
+            identity(world, lists.neighbors, f);
+            identity(world, lists.count, f);
         }
     } else {
-        f(Id::Entity(entity));
+        f(entity, Id::Entity(entity));
     }
 }
 
-/// The textures a PBR material's asset samples, such as those a glTF file gave it.
-pub fn material_textures(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
-    let Some(handle) = world.get::<UntypedMaterial>(entity).and_then(|material| {
-        material
-            .0
-            .clone()
-            .try_typed::<crate::render::material::ProcessingExtendedMaterial>()
-            .ok()
-    }) else {
-        return;
+/// The identities `entity` stands for.
+pub fn resolve(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
+    identity(world, entity, &mut |_, id| f(id));
+}
+
+/// Something a use reads, or writes when `writes`. `entity` is `None` for a texture only a material
+/// asset holds.
+#[derive(Clone, Copy, Debug)]
+pub struct Dep {
+    pub entity: Option<Entity>,
+    pub id: Id,
+    pub writes: bool,
+}
+
+/// Everything a use of `entity` reads and writes: itself, its shader bindings, its material's
+/// textures and its kernel's meshes.
+pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dep)) {
+    let members = |entity: Entity, writes: bool, f: &mut dyn FnMut(Dep)| {
+        identity(world, entity, &mut |entity, id| {
+            f(Dep {
+                entity: Some(entity),
+                id,
+                writes,
+            })
+        });
     };
-    let Some(material) = world
-        .resource::<Assets<crate::render::material::ProcessingExtendedMaterial>>()
-        .get(&handle)
-    else {
-        return;
-    };
-    let base = &material.base;
-    for texture in [
-        &base.base_color_texture,
-        &base.emissive_texture,
-        &base.metallic_roughness_texture,
-        &base.normal_map_texture,
-        &base.occlusion_texture,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        f(Id::Image(texture.id()));
+    members(entity, false, f);
+    if let Some(bindings) = world.get::<MaterialBindings>(entity) {
+        for (bound, writes) in bindings.iter() {
+            for &bound in bound {
+                members(bound, writes, f);
+            }
+        }
     }
+    if let Some(base) = standard_base(world, entity) {
+        for texture in [
+            &base.base_color_texture,
+            &base.emissive_texture,
+            &base.metallic_roughness_texture,
+            &base.normal_map_texture,
+            &base.occlusion_texture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            f(Dep {
+                entity: None,
+                id: Id::Image(texture.id()),
+                writes: false,
+            });
+        }
+    }
+    if let Some(compute) = world.get::<Compute>(entity) {
+        for binding in compute.mesh_bindings.values() {
+            let (crate::compute::MeshBindingRef::Attribute { geom, .. }
+            | crate::compute::MeshBindingRef::Index { geom }) = *binding;
+            members(geom, false, f);
+        }
+    }
+}
+
+fn standard_base(world: &World, entity: Entity) -> Option<&StandardMaterial> {
+    use crate::{
+        particles::material::ParticlesMaterial, render::material::ProcessingExtendedMaterial,
+    };
+    let id = world.get::<UntypedMaterial>(entity)?.0.id();
+    if let Ok(id) = id.try_typed::<ProcessingExtendedMaterial>() {
+        return world
+            .resource::<Assets<ProcessingExtendedMaterial>>()
+            .get(id)
+            .map(|material| &material.base);
+    }
+    let id = id.try_typed::<ParticlesMaterial>().ok()?;
+    world
+        .resource::<Assets<ParticlesMaterial>>()
+        .get(id)
+        .map(|material| &material.base)
+}
+
+/// The entities the style `graphics` carries uses at render, though no command names them.
+pub fn carried(world: &World, graphics: Entity, mut f: impl FnMut(Entity)) {
+    let Some(state) = world.get::<crate::render::RenderState>(graphics) else {
+        return;
+    };
+    for style in state.style.all() {
+        if let crate::render::material::MaterialKey::Custom { entity, .. } = style.material_key {
+            f(entity);
+        }
+        if let crate::render::style::Fill::Buffer(entity) = style.fill {
+            f(entity);
+        }
+        if let Some(entity) = style.texture {
+            f(entity);
+        }
+    }
+}
+
+/// Everything the commands `graphics` has recorded use when they render.
+pub fn recorded_uses(
+    world: &World,
+    graphics: Entity,
+    buffer: &crate::render::command::CommandBuffer,
+    f: &mut impl FnMut(Dep),
+) {
+    for &referenced in buffer.references.keys() {
+        uses(world, referenced, f);
+    }
+    carried(world, graphics, |entity| uses(world, entity, f));
 }
 
 /// What a piece of work reads and writes.
@@ -105,26 +183,14 @@ impl Access {
         resolve(world, entity, &mut |id| self.writes.push(id));
     }
 
-    /// Reads `entity` as a draw or pass that names it does, with what its bindings read and write.
+    /// What a draw or pass that names `entity` reads and writes.
     pub fn use_entity(&mut self, world: &World, entity: Entity) {
-        self.read(world, entity);
-        self.bindings(world, entity);
-    }
-
-    /// What the shader bindings `owner` carries read and write.
-    pub fn bindings(&mut self, world: &World, owner: Entity) {
-        material_textures(world, owner, &mut |id| self.reads.push(id));
-        let Some(bindings) = world.get::<MaterialBindings>(owner) else {
-            return;
-        };
-        for (entities, writes) in bindings.iter() {
-            for &entity in entities {
-                self.read(world, entity);
-                if writes {
-                    self.write(world, entity);
-                }
+        uses(world, entity, &mut |dep| {
+            self.reads.push(dep.id);
+            if dep.writes {
+                self.writes.push(dep.id);
             }
-        }
+        });
     }
 
     /// The output of the graphics `graphics`, if it has one.
@@ -244,28 +310,28 @@ pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Where a dispatch of the kernel `shader` runs.
-pub fn dispatch(app: &mut App, shader: Entity) -> Result<WritePlan> {
-    let world = app.world();
-    let mut touches = Vec::new();
-    if let Some(bindings) = world.get::<MaterialBindings>(shader) {
-        for (entities, _) in bindings.iter() {
-            for &bound in entities {
-                crate::uses::expand(world, bound, |entity| touches.push(entity));
+/// The entities a use of `owner` touches besides `owner`, and those it writes.
+pub fn touched(world: &World, owner: Entity) -> (Vec<Entity>, Vec<Entity>) {
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    uses(world, owner, &mut |dep| {
+        if let Some(entity) = dep.entity.filter(|&entity| entity != owner) {
+            reads.push(entity);
+            if dep.writes {
+                writes.push(entity);
             }
         }
-    }
-    if let Some(compute) = world.get::<Compute>(shader) {
-        touches.extend(
-            compute
-                .mesh_bindings
-                .values()
-                .map(|binding| match *binding {
-                    crate::compute::MeshBindingRef::Attribute { geom, .. }
-                    | crate::compute::MeshBindingRef::Index { geom } => geom,
-                }),
-        );
-    }
+    });
+    reads.sort();
+    reads.dedup();
+    writes.sort();
+    writes.dedup();
+    (reads, writes)
+}
+
+/// Where a dispatch of the kernel `shader` runs.
+pub fn dispatch(app: &mut App, shader: Entity) -> Result<WritePlan> {
+    let (touches, _) = touched(app.world(), shader);
     for &entity in &touches {
         crate::uses::close_writers_and_users(app, entity)?;
     }
@@ -318,25 +384,10 @@ pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
     crate::uses::close_writers_and_users(app, entity)
 }
 
-/// What the shader bindings of `owner` write.
-pub fn bindings_written(world: &World, owner: Entity) -> Vec<Id> {
-    let mut access = Access::default();
-    access.bindings(world, owner);
-    access.writes
-}
-
 /// What a dispatch of the kernel `shader` reads and writes.
 pub fn kernel(world: &World, shader: Entity) -> Access {
     let mut access = Access::default();
-    access.bindings(world, shader);
-    if let Some(compute) = world.get::<Compute>(shader) {
-        for binding in compute.mesh_bindings.values() {
-            match *binding {
-                crate::compute::MeshBindingRef::Attribute { geom, .. }
-                | crate::compute::MeshBindingRef::Index { geom } => access.read(world, geom),
-            }
-        }
-    }
+    access.use_entity(world, shader);
     access
 }
 
@@ -461,6 +512,11 @@ fn parameter_writes(shader: &DynamicShader, name: &str) -> bool {
 /// Whether recorded or queued work still uses `entity` or what it owns, so destroying it waits.
 pub fn in_use(world: &mut World, entity: Entity) -> bool {
     let mut owned = vec![entity];
+    identity(world, entity, &mut |member, _| {
+        if member != entity {
+            owned.push(member);
+        }
+    });
     if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(entity) {
         owned.push(surface.0);
     }
@@ -468,15 +524,6 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
         .get::<crate::graphics::SurfaceOwner>(entity)
         .map(crate::graphics::SurfaceOwner::graphics);
     owned.extend(owner);
-    if let Some(particles) = world.get::<Particles>(entity) {
-        owned.extend(particles.buffers.values().copied());
-        if let Some(connectivity) = particles.connectivity {
-            owned.extend([connectivity.index_buffer, connectivity.indirect_buffer]);
-        }
-        if let Some(lists) = particles.neighbor_lists {
-            owned.extend([lists.neighbors, lists.count]);
-        }
-    }
     // a graphics still drawing renders into what it owns
     let drawing = owned.iter().any(|&entity| {
         world.get::<crate::graphics::Queued>(entity).is_some()
