@@ -253,14 +253,6 @@ pub fn close_graphics_users(app: &mut App, graphics: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Call before changing `entity` on the CPU: draws issued so far keep what it is now.
-pub fn touch(app: &mut App, entity: Entity) -> Result<()> {
-    if queued_use(app, entity)? {
-        crate::graphics::pump(app);
-    }
-    Ok(())
-}
-
 /// The graphics that renders into the surface `entity`.
 fn canvas_owner(world: &mut World, entity: Entity) -> Option<Entity> {
     world
@@ -276,45 +268,4 @@ pub(crate) fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<(
         crate::graphics::close(app, owner)?;
     }
     close_users(app, entity, None)
-}
-
-/// Closes the recorded commands that use `entity` and says whether queued work still uses it.
-pub fn queued_use(app: &mut App, entity: Entity) -> Result<bool> {
-    let used = queued_use_old(app, entity)?;
-    crate::access::check_against(app, entity, used, "use");
-    Ok(used)
-}
-
-fn queued_use_old(app: &mut App, entity: Entity) -> Result<bool> {
-    close_writers_and_users(app, entity)?;
-    if let Some(owner) = canvas_owner(app.world_mut(), entity)
-        && app.world().get::<crate::graphics::Queued>(owner).is_some()
-    {
-        return Ok(true);
-    }
-    let surface = app
-        .world()
-        .get::<crate::graphics::GraphicsSurface>(entity)
-        .map(|surface| surface.0);
-    if let Some(surface) = surface {
-        close_users(app, surface, None)?;
-    }
-    let world = app.world();
-    let queued = world.resource::<QueuedUses>();
-    let pending = world.resource::<crate::compute_camera::PendingCompute>();
-    let used = |entity: Entity| queued.contains(entity) || pending.contains(entity);
-    Ok(used(entity) || surface.is_some_and(used))
-}
-
-/// Call before moving `entity`; a graphics' view is read at close, anything else's at draw.
-pub fn touch_transform(app: &mut App, entity: Entity) -> Result<()> {
-    if app
-        .world()
-        .get::<crate::graphics::Graphics>(entity)
-        .is_some()
-    {
-        crate::graphics::close(app, entity)
-    } else {
-        touch(app, entity)
-    }
 }

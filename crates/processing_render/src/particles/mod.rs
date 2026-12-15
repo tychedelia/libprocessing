@@ -382,7 +382,7 @@ pub fn particles_set_connectivity(
     crate::buffer_write(indirect_buffer, u32s_to_bytes(&[index_count, 1, 0, 0, 0]))?;
 
     let previous = app_mut(|app| {
-        crate::uses::touch(app, particles_entity)?;
+        crate::access::structural(app, particles_entity)?;
         let mut field = app
             .world_mut()
             .get_mut::<Particles>(particles_entity)
@@ -725,7 +725,7 @@ pub fn particles_ensure_attribute(
         if let Some(buffer) = existing {
             return Ok(buffer);
         }
-        crate::uses::touch(app, particles_entity)?;
+        crate::access::structural(app, particles_entity)?;
         app.world_mut()
             .run_system_cached_with(
                 materialize_attribute,
@@ -750,7 +750,7 @@ pub fn particles_attribute_add(
         })?),
     };
     app_mut(|app| {
-        crate::uses::touch(app, particles_entity)?;
+        crate::access::structural(app, particles_entity)?;
         app.world_mut()
             .run_system_cached_with(
                 materialize_attribute,

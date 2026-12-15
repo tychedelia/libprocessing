@@ -225,6 +225,29 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<(WritePlan, Vec<Entity>
     Ok((plan(conflicts, true), touches))
 }
 
+/// Call before changing what queued work binds of `entity` (its size, sampler, or buffers): work that
+/// uses it renders first.
+pub fn structural(app: &mut App, entity: Entity) -> Result<()> {
+    if conflicts(app, &[], &[entity])?.any() {
+        crate::graphics::pump(app);
+    }
+    Ok(())
+}
+
+/// Call before moving `entity`: a graphics' view is read when its pass closes, anything else's when
+/// draws of it close.
+pub fn moved(app: &mut App, entity: Entity) -> Result<()> {
+    if app
+        .world()
+        .get::<crate::graphics::Graphics>(entity)
+        .is_some()
+    {
+        crate::graphics::close(app, entity)
+    } else {
+        close_users(app, entity)
+    }
+}
+
 /// Call before changing what recorded draws of `entity` read when their pass closes.
 pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
     crate::uses::close_writers_and_users(app, entity)
@@ -352,20 +375,4 @@ fn parameter_writes(shader: &DynamicShader, name: &str) -> bool {
             ParameterCategory::StorageTexture => true,
             _ => false,
         })
-}
-
-/// Whether the old use check and `conflicts` disagree, logged when `PROCESSING_ACCESS_ORACLE` is set.
-pub(crate) fn check_against(app: &mut App, entity: Entity, old: bool, what: &str) {
-    if std::env::var_os("PROCESSING_ACCESS_ORACLE").is_none() {
-        return;
-    }
-    let new = match conflicts(app, &[], &[entity]) {
-        Ok(conflicts) => conflicts.any(),
-        Err(_) => return,
-    };
-    if old && !new {
-        warn!("access oracle: {what} on {entity} conflicts by the old check only");
-    } else if new && !old {
-        info!("access oracle: {what} on {entity} conflicts by the new check only");
-    }
 }

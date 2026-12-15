@@ -1166,7 +1166,7 @@ pub fn graphics_no_tonemapping(graphics_entity: Entity) -> error::Result<()> {
 
 pub fn transform_set_position(entity: Entity, position: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::set_position, (entity, position))
             .unwrap()
@@ -1175,7 +1175,7 @@ pub fn transform_set_position(entity: Entity, position: Vec3) -> error::Result<(
 
 pub fn transform_translate(entity: Entity, offset: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::translate, (entity, offset))
             .unwrap()
@@ -1184,7 +1184,7 @@ pub fn transform_translate(entity: Entity, offset: Vec3) -> error::Result<()> {
 
 pub fn transform_set_rotation(entity: Entity, euler: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::set_rotation, (entity, euler))
             .unwrap()
@@ -1193,7 +1193,7 @@ pub fn transform_set_rotation(entity: Entity, euler: Vec3) -> error::Result<()> 
 
 pub fn transform_rotate_x(entity: Entity, angle: f32) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_x, (entity, angle))
             .unwrap()
@@ -1202,7 +1202,7 @@ pub fn transform_rotate_x(entity: Entity, angle: f32) -> error::Result<()> {
 
 pub fn transform_rotate_y(entity: Entity, angle: f32) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_y, (entity, angle))
             .unwrap()
@@ -1211,7 +1211,7 @@ pub fn transform_rotate_y(entity: Entity, angle: f32) -> error::Result<()> {
 
 pub fn transform_rotate_z(entity: Entity, angle: f32) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_z, (entity, angle))
             .unwrap()
@@ -1220,7 +1220,7 @@ pub fn transform_rotate_z(entity: Entity, angle: f32) -> error::Result<()> {
 
 pub fn transform_rotate_axis(entity: Entity, angle: f32, axis: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::rotate_axis, (entity, angle, axis))
             .unwrap()
@@ -1229,7 +1229,7 @@ pub fn transform_rotate_axis(entity: Entity, angle: f32, axis: Vec3) -> error::R
 
 pub fn transform_set_scale(entity: Entity, scale: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::set_scale, (entity, scale))
             .unwrap()
@@ -1238,7 +1238,7 @@ pub fn transform_set_scale(entity: Entity, scale: Vec3) -> error::Result<()> {
 
 pub fn transform_scale(entity: Entity, factor: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::scale, (entity, factor))
             .unwrap()
@@ -1247,7 +1247,7 @@ pub fn transform_scale(entity: Entity, factor: Vec3) -> error::Result<()> {
 
 pub fn transform_look_at(entity: Entity, target: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::look_at, (entity, target))
             .unwrap()
@@ -1297,7 +1297,7 @@ pub fn graphics_screen_point(entity: Entity, point: Vec3) -> error::Result<Vec3>
 
 pub fn transform_reset(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch_transform(app, entity)?;
+        access::moved(app, entity)?;
         app.world_mut()
             .run_system_cached_with(transform::reset, entity)
             .unwrap()
@@ -1384,7 +1384,7 @@ pub fn image_load_status(entity: Entity) -> error::Result<image::LoadStatus> {
 /// Resize an existing image to new size.
 pub fn image_resize(entity: Entity, new_size: Extent3d) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::structural(app, entity)?;
         image::check_loaded(app.world(), entity)?;
         image::resize(app, entity, new_size)
     })
@@ -1617,7 +1617,7 @@ pub fn image_update_region(
 /// Set the sampler for an image (filter mode + wrap modes).
 pub fn image_set_sampler(entity: Entity, filter: u8, wrap_x: u8, wrap_y: u8) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::structural(app, entity)?;
         app.world_mut()
             .run_system_cached_with(image::set_sampler, (entity, filter, wrap_x, wrap_y))
             .unwrap()

@@ -111,7 +111,6 @@ pub fn particles_emit_gpu(
     ensure_columns(particles_entity, compute_entity)?;
 
     let (capacity, head, buffers) = app_mut(|app| {
-        crate::uses::touch(app, particles_entity)?;
         let world = app.world();
         let field = world
             .get::<Particles>(particles_entity)
@@ -169,7 +168,6 @@ pub fn particles_emit(
     }
 
     let (capacity, head, attr_specs) = app_mut(|app| {
-        crate::uses::touch(app, particles_entity)?;
         let world = app.world();
         let field = world
             .get::<Particles>(particles_entity)
@@ -250,7 +248,6 @@ pub fn particles_gather(
     components: u32,
 ) -> error::Result<()> {
     let (position, _capacity) = app_mut(|app| {
-        crate::uses::touch(app, particles_entity)?;
         let world = app.world();
         let field = world
             .get::<Particles>(particles_entity)
