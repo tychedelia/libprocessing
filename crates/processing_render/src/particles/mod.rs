@@ -93,15 +93,15 @@ impl Plugin for ParticlesPlugin {
 pub struct Particles {
     pub capacity: u32,
     /// `Attribute` entity to backing `compute::Buffer` entity.
-    pub buffers: HashMap<Entity, Entity>,
+    pub(crate) buffers: HashMap<Entity, Entity>,
     /// Must outlive the per-frame draw: `GpuInstanceBatchReservations` queues
     /// mesh batches one frame behind, so respawning per-frame loses the reservation.
     pub draws: DrawSlots<(AssetId<Mesh>, UntypedAssetId)>,
     pub raster_draws: DrawSlots<point_render::ParticleRasterDraw>,
-    pub connectivity: Option<Connectivity>,
+    pub(crate) connectivity: Option<Connectivity>,
     /// Ring-buffer write cursor; wraps at `capacity`.
     pub emit_head: u32,
-    pub neighbor_lists: Option<NeighborLists>,
+    pub(crate) neighbor_lists: Option<NeighborLists>,
     /// The mesh a system made from a `Geometry` came from.
     pub source_mesh: Option<Handle<Mesh>>,
 }

@@ -238,9 +238,9 @@ pub struct Image {
     pub size: Extent3d,
     /// Any pixel has alpha below one, so draws sampling it must blend
     pub translucent: bool,
-    pub coherence: Coherence,
+    pub(crate) coherence: Coherence,
     /// Bound as a storage texture, so any compute dispatch may write it
-    pub bound_rw: bool,
+    pub(crate) bound_rw: bool,
 }
 
 /// Which copy of the pixels is newer; the other is brought up to date on demand

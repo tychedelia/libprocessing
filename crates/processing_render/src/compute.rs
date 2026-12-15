@@ -41,8 +41,8 @@ pub struct Buffer {
     pub handle: Handle<ShaderBuffer>,
     pub readback_buffer: WgpuBuffer,
     pub size: u64,
-    pub synced: bool,
-    pub bound_rw: bool,
+    pub(crate) synced: bool,
+    pub(crate) bound_rw: bool,
 }
 
 fn readback_buffer(device: &RenderDevice, size: u64) -> WgpuBuffer {

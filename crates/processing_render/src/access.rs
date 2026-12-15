@@ -328,10 +328,6 @@ impl QueuedAccess {
     fn uses(&self, id: &Id) -> bool {
         self.reads.contains(id) || self.writes.contains(id)
     }
-
-    pub fn writes(&self) -> impl Iterator<Item = Id> + '_ {
-        self.writes.iter().copied()
-    }
 }
 
 /// How queued work overlaps a piece of work about to happen.

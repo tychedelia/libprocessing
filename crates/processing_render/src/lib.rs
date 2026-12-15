@@ -1,13 +1,13 @@
 #![allow(clippy::module_inception)]
 
-pub mod access;
+pub(crate) mod access;
 pub mod asset;
 pub mod camera;
 pub mod ci;
 pub mod color;
 pub mod compute;
-pub mod compute_camera;
-pub mod destroy;
+pub(crate) mod compute_camera;
+pub(crate) mod destroy;
 pub mod geometry;
 pub mod gltf;
 pub mod graphics;
@@ -23,8 +23,8 @@ pub mod surface;
 pub mod text;
 pub mod time;
 pub mod transform;
-pub mod uses;
-pub mod visibility;
+pub(crate) mod uses;
+pub(crate) mod visibility;
 
 pub use particles::algebra::{
     GEN_GAUSSIAN, GEN_SIGNED, GEN_UNIFORM, MAP_ABS, MAP_AFFINE, MAP_CLAMP, MAP_EQ, MAP_FLOOR,
