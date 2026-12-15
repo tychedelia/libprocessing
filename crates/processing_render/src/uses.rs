@@ -188,13 +188,6 @@ pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>, p
         }
     }
     let drained = buffer.commands.is_empty();
-    for &entity in &reads {
-        if world.get::<crate::material::Unshared>(entity).is_some() {
-            world
-                .entity_mut(entity)
-                .remove::<crate::material::Unshared>();
-        }
-    }
     world.resource_mut::<QueuedUses>().0.extend(reads);
     if drained && let Some(mut buffer) = world.get_mut::<CommandBuffer>(graphics) {
         buffer.references.clear();

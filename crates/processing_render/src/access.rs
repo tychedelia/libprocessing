@@ -1,4 +1,7 @@
-use bevy::{platform::collections::HashSet, prelude::*, render::storage::ShaderBuffer};
+use bevy::{
+    asset::UntypedAssetId, platform::collections::HashSet, prelude::*,
+    render::storage::ShaderBuffer,
+};
 use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
 use processing_core::error::Result;
 
@@ -20,6 +23,7 @@ pub enum Id {
     Image(AssetId<bevy::image::Image>),
     Buffer(AssetId<ShaderBuffer>),
     Mesh(AssetId<Mesh>),
+    Material(UntypedAssetId),
 }
 
 /// The identities `entity` stands for when work uses it.
@@ -30,6 +34,8 @@ pub fn resolve(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
         f(Id::Buffer(buffer.handle.id()));
     } else if let Some(geometry) = world.get::<Geometry>(entity) {
         f(Id::Mesh(geometry.handle.id()));
+    } else if let Some(material) = world.get::<UntypedMaterial>(entity) {
+        f(Id::Material(material.0.id()));
     } else if let Some(grid) = world.get::<Grid>(entity) {
         for buffer in [grid.offsets, grid.cursor, grid.sorted] {
             resolve(world, buffer, f);
@@ -94,6 +100,41 @@ impl Access {
             self.write(world, surface.0);
         }
     }
+}
+
+/// Call before changing material `entity`: queued work keeps the material as it is now.
+pub fn edit_material(app: &mut App, entity: Entity) -> Result<()> {
+    if conflicts(app, &[], &[entity])?.any() {
+        crate::material::snapshot(app.world_mut(), entity)?;
+    }
+    Ok(())
+}
+
+/// Call before changing the mesh of geometry `entity`: queued work keeps the mesh as it is now.
+pub fn edit_mesh(app: &mut App, entity: Entity) -> Result<()> {
+    if !conflicts(app, &[], &[entity])?.any() {
+        return Ok(());
+    }
+    let world = app.world_mut();
+    let handle = world
+        .get::<Geometry>(entity)
+        .ok_or(processing_core::error::ProcessingError::GeometryNotFound)?
+        .handle
+        .clone();
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let Some(mesh) = meshes.get(&handle).cloned() else {
+        return Ok(());
+    };
+    let copy = meshes.add(mesh);
+    if let Some(mut geometry) = world.get_mut::<Geometry>(entity) {
+        geometry.handle = copy;
+    }
+    Ok(())
+}
+
+/// Call before changing what recorded draws of `entity` read when their pass closes.
+pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
+    crate::uses::close_writers_and_users(app, entity)
 }
 
 /// What a dispatch of the kernel `shader` reads and writes.

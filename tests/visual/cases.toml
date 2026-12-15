@@ -302,3 +302,9 @@ frame = 3
 name = "py_graphics_filter_after_end"
 python = "Demos/Tests/graphics_filter_after_end.py"
 frame = 3
+
+# a box on the left, nothing on the right
+[[case]]
+name = "py_mesh_edit_after_draw"
+python = "Demos/Tests/mesh_edit_after_draw.py"
+frame = 3

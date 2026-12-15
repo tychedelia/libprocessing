@@ -53,19 +53,8 @@ impl Plugin for ProcessingMaterialPlugin {
 #[derive(Resource)]
 pub struct DefaultMaterial(pub Entity);
 
-/// No queued draw reads the material's asset: it was copied since the last one was queued.
-#[derive(Component)]
-pub(crate) struct Unshared;
-
-/// Call before changing material `entity`: draws queued so far keep the material as it is now.
-pub fn before_edit(app: &mut App, entity: Entity) -> error::Result<()> {
-    if !crate::uses::queued_use(app, entity)? {
-        return Ok(());
-    }
-    let world = app.world_mut();
-    if world.get::<Unshared>(entity).is_some() {
-        return Ok(());
-    }
+/// Gives material `entity` its own copy of its asset, leaving the old one to the work that reads it.
+pub(crate) fn snapshot(world: &mut World, entity: Entity) -> error::Result<()> {
     let untyped = world
         .get::<UntypedMaterial>(entity)
         .ok_or(ProcessingError::MaterialNotFound)?
@@ -76,9 +65,7 @@ pub fn before_edit(app: &mut App, entity: Entity) -> error::Result<()> {
         .or_else(|| copy_asset::<custom::CustomMaterial>(world, &untyped))
         .or_else(|| copy_asset::<StandardMaterial>(world, &untyped))
         .ok_or(ProcessingError::MaterialNotFound)?;
-    world
-        .entity_mut(entity)
-        .insert((UntypedMaterial(copy), Unshared));
+    world.entity_mut(entity).insert(UntypedMaterial(copy));
     Ok(())
 }
 

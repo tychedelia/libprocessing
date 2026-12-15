@@ -1918,24 +1918,18 @@ pub fn geometry_create_with_layout(
 }
 
 pub fn geometry_normal(entity: Entity, normal: Vec3) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch(app, entity)?;
-        geometry::normal(app.world_mut(), entity, normal)
-    })
+    app_mut(|app| geometry::normal(app.world_mut(), entity, normal))
 }
 
 pub fn geometry_color(entity: Entity, color: Color) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::close_users(app, entity)?;
         geometry::color(app.world_mut(), entity, color)
     })
 }
 
 pub fn geometry_uv(entity: Entity, u: f32, v: f32) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch(app, entity)?;
-        geometry::uv(app.world_mut(), entity, u, v)
-    })
+    app_mut(|app| geometry::uv(app.world_mut(), entity, u, v))
 }
 
 pub fn geometry_attribute(
@@ -1943,10 +1937,7 @@ pub fn geometry_attribute(
     attr_entity: Entity,
     value: AttributeValue,
 ) -> error::Result<()> {
-    app_mut(|app| {
-        uses::touch(app, geo_entity)?;
-        geometry::attribute(app.world_mut(), geo_entity, attr_entity, value)
-    })
+    app_mut(|app| geometry::attribute(app.world_mut(), geo_entity, attr_entity, value))
 }
 
 pub fn geometry_attribute_float(
@@ -1993,7 +1984,7 @@ pub fn geometry_attribute_float4(
 
 pub fn geometry_vertex(entity: Entity, position: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::edit_mesh(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::vertex, (entity, position))
             .unwrap()
@@ -2002,7 +1993,7 @@ pub fn geometry_vertex(entity: Entity, position: Vec3) -> error::Result<()> {
 
 pub fn geometry_index(entity: Entity, i: u32) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::edit_mesh(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::index, (entity, i))
             .unwrap()
@@ -2089,7 +2080,7 @@ pub fn geometry_destroy(entity: Entity) -> error::Result<()> {
 
 pub fn geometry_set_vertex(entity: Entity, index: u32, position: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::edit_mesh(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_vertex, (entity, index, position))
             .unwrap()
@@ -2098,7 +2089,7 @@ pub fn geometry_set_vertex(entity: Entity, index: u32, position: Vec3) -> error:
 
 pub fn geometry_set_normal(entity: Entity, index: u32, normal: Vec3) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::edit_mesh(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_normal, (entity, index, normal))
             .unwrap()
@@ -2107,7 +2098,7 @@ pub fn geometry_set_normal(entity: Entity, index: u32, normal: Vec3) -> error::R
 
 pub fn geometry_set_color(entity: Entity, index: u32, color: Vec4) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::edit_mesh(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_color, (entity, index, color))
             .unwrap()
@@ -2116,7 +2107,7 @@ pub fn geometry_set_color(entity: Entity, index: u32, color: Vec4) -> error::Res
 
 pub fn geometry_set_uv(entity: Entity, index: u32, uv: Vec2) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, entity)?;
+        access::edit_mesh(app, entity)?;
         app.world_mut()
             .run_system_cached_with(geometry::set_uv, (entity, index, uv))
             .unwrap()
@@ -2165,7 +2156,7 @@ pub fn geometry_set_attribute(
     value: AttributeValue,
 ) -> error::Result<()> {
     app_mut(|app| {
-        uses::touch(app, geo_entity)?;
+        access::edit_mesh(app, geo_entity)?;
         let attr = app
             .world()
             .get::<geometry::Attribute>(attr_entity)
@@ -2345,7 +2336,7 @@ fn material_set_particles_buffer(
     type DefaultMat = ExtendedMaterial<StandardMaterial, ProcessingMaterial>;
 
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         let buffer_handle = app
             .world()
             .get::<compute::Buffer>(buffer_entity)
@@ -2439,7 +2430,7 @@ pub fn material_set(
     value: shader_value::ShaderValue,
 ) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         let name = name.into();
         app.world_mut()
             .run_system_cached_with(
@@ -2462,7 +2453,7 @@ pub fn material_set(
 /// Discards a material's fragments with alpha below `cutoff`; `None` keeps them all.
 pub fn material_set_mask(entity: Entity, cutoff: Option<f32>) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_mask, (entity, cutoff))
             .unwrap()
@@ -2471,7 +2462,7 @@ pub fn material_set_mask(entity: Entity, cutoff: Option<f32>) -> error::Result<(
 
 pub fn material_set_double_sided(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_double_sided, (entity, value))
             .unwrap()
@@ -2480,7 +2471,7 @@ pub fn material_set_double_sided(entity: Entity, value: bool) -> error::Result<(
 
 pub fn material_set_unlit(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_unlit, (entity, value))
             .unwrap()
@@ -2489,7 +2480,7 @@ pub fn material_set_unlit(entity: Entity, value: bool) -> error::Result<()> {
 
 pub fn material_set_depth_write(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_depth_write, (entity, value))
             .unwrap()
@@ -2498,7 +2489,7 @@ pub fn material_set_depth_write(entity: Entity, value: bool) -> error::Result<()
 
 pub fn material_set_depth_test(entity: Entity, value: bool) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_depth_test, (entity, value))
             .unwrap()
@@ -2511,7 +2502,7 @@ pub fn material_set_blend_mode(
     blend: Option<render::command::Blend>,
 ) -> error::Result<()> {
     app_mut(|app| {
-        material::before_edit(app, entity)?;
+        access::edit_material(app, entity)?;
         app.world_mut()
             .run_system_cached_with(material::set_blend_mode, (entity, blend))
             .unwrap()
