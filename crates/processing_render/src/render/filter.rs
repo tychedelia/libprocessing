@@ -289,6 +289,7 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> Result<()> {
     if !compiled {
         crate::graphics::pump(app);
     }
+    crate::graphics::make_room(app, graphics)?;
     let pass = prepare(app, filter, format, size)?;
     crate::uses::queue_bindings(app.world_mut(), filter);
     crate::graphics::queue_filter(app, graphics, QueuedFilter(pass))

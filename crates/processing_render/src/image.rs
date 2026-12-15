@@ -12,7 +12,7 @@ use bevy::{
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
-        ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
+        ExtractSchedule, MainWorld, RenderApp,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
         render_resource::{
@@ -20,7 +20,7 @@ use bevy::{
             Origin3d, PollType, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
             Texture, TextureDimension, TextureFormat, TextureUsages,
         },
-        renderer::{RenderDevice, RenderQueue},
+        renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         texture::GpuImage,
         view::ViewTarget,
     },
@@ -38,8 +38,16 @@ impl Plugin for ImagePlugin {
         app.add_systems(PreUpdate, finish_requests);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.init_resource::<BlitterCache>();
-            render_app.add_systems(Render, blit_backgrounds.in_set(RenderSystems::Prepare));
             render_app.add_systems(ExtractSchedule, upload_pending);
+        }
+    }
+
+    fn finish(&self, app: &mut App) {
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                bevy::core_pipeline::Core3d,
+                blit_background.before(bevy::core_pipeline::Core3dSystems::Prepass),
+            );
         }
     }
 }
@@ -49,49 +57,34 @@ impl Plugin for ImagePlugin {
 #[extract_app(RenderApp)]
 pub struct BackgroundBlit(pub Option<Handle<bevy::image::Image>>);
 
-/// `background(img)` applies to one pass only
-pub fn clear_background_blits(mut blits: Query<&mut BackgroundBlit>) {
-    for mut blit in &mut blits {
-        if blit.0.is_some() {
-            blit.0 = None;
-        }
-    }
-}
-
-/// Clears each view target with a pending background image, then alpha-blends the image over
+/// Clears the view target of a pass with a background image, then alpha-blends the image over
 /// it like Processing's `set(0, 0, img)`; the pass loads the result
-fn blit_backgrounds(
-    views: Query<(&ViewTarget, &BackgroundBlit)>,
+fn blit_background(
+    view: ViewQuery<(&ViewTarget, &BackgroundBlit)>,
     render_device: Res<RenderDevice>,
-    render_queue: Res<RenderQueue>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut cache: ResMut<BlitterCache>,
+    mut render_context: RenderContext,
 ) {
+    let (target, blit) = view.into_inner();
+    let Some(handle) = &blit.0 else {
+        return;
+    };
     let device = render_device.wgpu_device();
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("processing_background_blit"),
-    });
-    let mut pending = false;
-    for (target, blit) in &views {
-        let Some(handle) = &blit.0 else { continue };
-        pending = true;
-        let dst: &wgpu::TextureView = target.main_texture_view();
-        clear_view(&mut encoder, dst);
-        // an image still loading leaves the clear alone
-        if let Some(src) = gpu_images.get(handle) {
-            cache.copy(
-                device,
-                &mut encoder,
-                &src.texture_view,
-                dst,
-                target.main_texture_format(),
-                wgpu::FilterMode::Linear,
-                true,
-            );
-        }
-    }
-    if pending {
-        render_queue.submit(std::iter::once(encoder.finish()));
+    let encoder = render_context.command_encoder();
+    let dst: &wgpu::TextureView = target.main_texture_view();
+    clear_view(encoder, dst);
+    // an image still loading leaves the clear alone
+    if let Some(src) = gpu_images.get(handle) {
+        cache.copy(
+            device,
+            encoder,
+            &src.texture_view,
+            dst,
+            target.main_texture_format(),
+            wgpu::FilterMode::Linear,
+            true,
+        );
     }
 }
 

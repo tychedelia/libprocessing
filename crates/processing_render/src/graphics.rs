@@ -48,7 +48,6 @@ impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderLayersManager>()
             .add_plugins(ExtractComponentPlugin::<GraphicsView>::default())
-            .add_systems(First, crate::image::clear_background_blits)
             .add_systems(
                 PostUpdate,
                 (
@@ -919,6 +918,7 @@ pub fn pump(app: &mut App) {
     crate::uses::rendered(app.world_mut());
     crate::compute_camera::rendered(app.world_mut());
     crate::particles::rendered(app.world_mut());
+    crate::render::despawn_retired(app.world_mut());
     crate::destroy::run_pending(app.world_mut());
 }
 
@@ -984,18 +984,24 @@ fn queued_passes(world: &World, entity: Entity) -> Result<usize> {
 }
 
 fn process(app: &mut App, entity: Entity) -> Result<()> {
-    if queued_passes(app.world(), entity)? >= MAX_QUEUED_SEGMENTS {
-        pump(app);
-    }
+    let mut reads: Vec<Entity> = app
+        .world()
+        .get::<crate::render::command::CommandBuffer>(entity)
+        .map(|buffer| buffer.references.keys().copied().collect())
+        .unwrap_or_default();
+    crate::uses::state_reads(app.world(), entity, |read| reads.push(read));
+    publish_read(app, Some(entity), &reads)?;
+    make_room(app, entity)?;
     let world = app.world_mut();
+    if world.entity(entity).contains::<Present>() {
+        world.entity_mut(entity).remove::<Unpublished>();
+    }
     let mut carried = Vec::new();
     crate::uses::state_reads(world, entity, |read| carried.push(read));
     let index = queued_segments(world, entity)?;
     let segment = segment(world, entity, index);
     sync_segment(world, entity, segment);
-    if index > 0 {
-        crate::render::share_draw_transients(world, entity, segment);
-    }
+    crate::render::share_draw_transients(world, entity, segment);
     let order = { world.resource_mut::<QueueOrder>().advance() };
     if let Some(mut camera) = world.get_mut::<Camera>(segment) {
         camera.order = order;
@@ -1018,15 +1024,53 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Queues `filter` to run over `graphics` after its passes queued so far.
+/// A graphics whose texture was written outside a pass, so its output is behind it.
+#[derive(Component)]
+pub struct Unpublished;
+
+/// Queues an empty pass of `graphics` that brings its output up to its texture.
+fn publish(app: &mut App, graphics: Entity) -> Result<()> {
+    app.world_mut().entity_mut(graphics).remove::<Unpublished>();
+    upload_dirty(app, graphics)?;
+    app.world_mut().entity_mut(graphics).remove::<Unpublished>();
+    make_room(app, graphics)?;
+    app.world_mut().entity_mut(graphics).insert(Present);
+    let result = process(app, graphics);
+    app.world_mut().entity_mut(graphics).remove::<Present>();
+    result
+}
+
+/// Publishes the graphics other than `reader` whose output `reads` includes.
+pub(crate) fn publish_read(app: &mut App, reader: Option<Entity>, reads: &[Entity]) -> Result<()> {
+    let behind: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<(Entity, &GraphicsSurface), With<Unpublished>>()
+        .iter(app.world())
+        .filter(|&(graphics, surface)| {
+            Some(graphics) != reader && (reads.contains(&graphics) || reads.contains(&surface.0))
+        })
+        .map(|(graphics, _)| graphics)
+        .collect();
+    for graphics in behind {
+        publish(app, graphics)?;
+    }
+    Ok(())
+}
+
+/// Renders what `graphics` has queued if it can't queue another pass.
+pub(crate) fn make_room(app: &mut App, graphics: Entity) -> Result<()> {
+    if queued_passes(app.world(), graphics)? >= MAX_QUEUED_SEGMENTS {
+        pump(app);
+    }
+    Ok(())
+}
+
+/// Queues `filter` to run over `graphics` after its passes queued so far; call `make_room` first.
 pub(crate) fn queue_filter(
     app: &mut App,
     graphics: Entity,
     filter: crate::render::filter::QueuedFilter,
 ) -> Result<()> {
-    if queued_passes(app.world(), graphics)? >= MAX_QUEUED_SEGMENTS {
-        pump(app);
-    }
     let world = app.world_mut();
     let index = world
         .get::<QueuedFilters>(graphics)
@@ -1184,6 +1228,7 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
     if let Some(mut graphics) = app.world_mut().get_mut::<Graphics>(entity) {
         graphics.dirty = None;
     }
+    app.world_mut().entity_mut(entity).insert(Unpublished);
     Ok(())
 }
 
@@ -1413,10 +1458,7 @@ pub fn write_region(
     if x1 <= x0 || y1 <= y0 {
         return Ok(());
     }
-    // draws queued before this write must land under it
-    if has_commands(app, entity) {
-        flush(app, entity)?;
-    }
+    close(app, entity)?;
     let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let clipped: Vec<LinearRgba> = (y0..y1)
         .flat_map(|dy| {
@@ -1445,6 +1487,10 @@ pub fn write_region(
         graphics.dirty = Some(graphics.dirty.map_or(rect, |d| d.union(rect)));
         return Ok(());
     }
+    if is_queued(app, entity) || crate::uses::graphics_read_by_queued(app.world(), entity) {
+        pump(app);
+    }
+    app.world_mut().entity_mut(entity).insert(Unpublished);
     let texture = view_target(app, entity)?.main_texture().clone();
     app.world_mut()
         .run_system_cached_with(

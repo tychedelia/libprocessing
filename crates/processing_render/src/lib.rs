@@ -132,7 +132,7 @@ impl Plugin for ProcessingRenderPlugin {
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<uses::QueuedUses>()
             .init_resource::<render::pool::BatchMaterials>()
-            .add_systems(First, (activate_cameras, render::despawn_retired))
+            .add_systems(First, activate_cameras)
             .add_systems(Last, unqueue)
             .add_systems(
                 Update,
@@ -386,11 +386,13 @@ pub fn surface_create_from_canvas(
     surface_create_web(canvas_ptr, width, height, scale_factor, false)
 }
 
-pub fn surface_destroy(graphics_entity: Entity) -> error::Result<()> {
+pub fn surface_destroy(surface_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        app.world_mut()
-            .run_system_cached_with(surface::destroy, graphics_entity)
-            .unwrap()
+        destroy::request(app.world_mut(), surface_entity, move |world| {
+            world
+                .run_system_cached_with(surface::destroy, surface_entity)
+                .unwrap()
+        })
     })
 }
 
@@ -722,9 +724,11 @@ pub fn renderer_info() -> error::Result<RendererInfo> {
 /// Destroy the graphics surface and free its resources.
 pub fn graphics_destroy(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        app.world_mut()
-            .run_system_cached_with(graphics::destroy, graphics_entity)
-            .unwrap()
+        destroy::request(app.world_mut(), graphics_entity, move |world| {
+            world
+                .run_system_cached_with(graphics::destroy, graphics_entity)
+                .unwrap()
+        })
     })
 }
 
@@ -2294,6 +2298,38 @@ enum ParticlesBufferSlot {
     Emissive,
 }
 
+impl ParticlesBufferSlot {
+    fn binding(self) -> &'static str {
+        match self {
+            ParticlesBufferSlot::Albedo => "particles.colors",
+            ParticlesBufferSlot::Emissive => "particles.emissive_colors",
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            ParticlesBufferSlot::Albedo => ParticlesBufferSlot::Emissive,
+            ParticlesBufferSlot::Emissive => ParticlesBufferSlot::Albedo,
+        }
+    }
+}
+
+fn bind_particles_buffers(
+    app: &mut App,
+    entity: Entity,
+    bindings: &[(ParticlesBufferSlot, Option<Entity>)],
+) {
+    if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
+        let mut tracked = material
+            .entry::<uses::MaterialBindings>()
+            .or_default()
+            .into_mut();
+        for &(slot, buffer) in bindings {
+            tracked.bind_entity(slot.binding(), buffer);
+        }
+    }
+}
+
 fn material_set_particles_buffer(
     entity: Entity,
     buffer_entity: Entity,
@@ -2331,6 +2367,7 @@ fn material_set_particles_buffer(
                 ParticlesBufferSlot::Albedo => ext.colors = Some(buffer_handle),
                 ParticlesBufferSlot::Emissive => ext.emissive_colors = Some(buffer_handle),
             }
+            bind_particles_buffers(app, entity, &[(slot, Some(buffer_entity))]);
             return Ok(());
         }
 
@@ -2367,6 +2404,11 @@ fn material_set_particles_buffer(
         world
             .entity_mut(entity)
             .insert(UntypedMaterial(new_handle.untyped()));
+        bind_particles_buffers(
+            app,
+            entity,
+            &[(slot, Some(buffer_entity)), (slot.other(), None)],
+        );
         Ok(())
     })
 }
@@ -2397,6 +2439,12 @@ pub fn material_set(
     app_mut(|app| {
         material::before_edit(app, entity)?;
         let name = name.into();
+        app.world_mut()
+            .run_system_cached_with(
+                material::set_property,
+                (entity, name.clone(), value.clone()),
+            )
+            .unwrap()?;
         if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
             material
                 .entry::<uses::MaterialBindings>()
@@ -2404,9 +2452,7 @@ pub fn material_set(
                 .into_mut()
                 .bind(&name, &value);
         }
-        app.world_mut()
-            .run_system_cached_with(material::set_property, (entity, name, value))
-            .unwrap()
+        Ok(())
     })
 }
 
@@ -3006,18 +3052,21 @@ pub fn shader_set(
                 (entity, name.clone(), value.clone()),
             )
             .unwrap()?;
-        if handled {
+        if !handled {
             app.world_mut()
-                .entity_mut(entity)
-                .entry::<uses::MaterialBindings>()
-                .or_default()
-                .into_mut()
-                .bind(&name, &value);
-            return Ok(());
+                .run_system_cached_with(
+                    material::set_property,
+                    (entity, name.clone(), value.clone()),
+                )
+                .unwrap()?;
         }
         app.world_mut()
-            .run_system_cached_with(material::set_property, (entity, name, value))
-            .unwrap()
+            .entity_mut(entity)
+            .entry::<uses::MaterialBindings>()
+            .or_default()
+            .into_mut()
+            .bind(&name, &value);
+        Ok(())
     })
 }
 

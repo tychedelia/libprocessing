@@ -369,6 +369,7 @@ pub fn flush_draw_commands(
         else {
             continue;
         };
+        background_blit.0 = None;
         pool.begin(&mut res.commands, render_layers);
         let mut draws = MeshDraws {
             pool: &mut pool,
@@ -1108,6 +1109,7 @@ pub fn flush_draw_commands(
                     };
                     camera.clear_color = ClearColorConfig::Custom(color);
                     camera_3d.depth_load_op = Camera3dDepthLoadOp::Clear(0.0);
+                    background_blit.0 = None;
                 }
                 DrawCommand::BackgroundImage(entity) => {
                     let Some(p_image) = p_images.get(entity).ok() else {
@@ -1121,6 +1123,7 @@ pub fn flush_draw_commands(
                         break;
                     }
                     // the image is blitted over the target before the pass, which loads it
+                    camera.clear_color = ClearColorConfig::None;
                     camera_3d.depth_load_op = Camera3dDepthLoadOp::Clear(0.0);
                     background_blit.0 = Some(p_image.handle.clone());
                 }
@@ -1766,9 +1769,14 @@ pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
     }
 }
 
-pub fn despawn_retired(mut commands: Commands, retired: Query<Entity, With<Retired>>) {
-    for entity in &retired {
-        commands.entity(entity).despawn();
+/// Despawns the retired transients once the update that renders their passes has run.
+pub fn despawn_retired(world: &mut World) {
+    let retired: Vec<Entity> = world
+        .query_filtered::<Entity, With<Retired>>()
+        .iter(world)
+        .collect();
+    for entity in retired {
+        world.despawn(entity);
     }
 }
 

@@ -39,6 +39,17 @@ impl MaterialBindings {
         }
     }
 
+    pub fn bind_entity(&mut self, name: &str, entity: Option<Entity>) {
+        match entity {
+            Some(entity) => {
+                self.0.insert(name.into(), vec![entity]);
+            }
+            None => {
+                self.0.remove(name);
+            }
+        }
+    }
+
     fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.0.values().flatten().copied()
     }
@@ -134,17 +145,34 @@ pub(crate) fn rendered(world: &mut World) {
     world.resource_mut::<QueuedUses>().0.clear();
 }
 
-/// Whether any recorded or queued draw still refers to `entity`.
+/// Whether any recorded or queued work still uses `entity` or what it owns.
 pub fn in_use(world: &mut World, entity: Entity) -> bool {
     let mut buffers = world.query::<(Entity, &CommandBuffer)>();
+    let mut canvases = world.query::<(
+        &crate::graphics::GraphicsSurface,
+        Has<crate::graphics::Queued>,
+    )>();
     let world: &World = world;
-    world.resource::<QueuedUses>().contains(entity)
-        || world
-            .resource::<crate::compute_camera::PendingCompute>()
-            .contains(entity)
-        || buffers
-            .iter(world)
-            .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
+    let mut owned = vec![entity];
+    if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(entity) {
+        owned.push(surface.0);
+    }
+    if world.get::<crate::particles::Particles>(entity).is_some() {
+        read_through(world, entity, |buffer| owned.push(buffer));
+    }
+    let queued = world.resource::<QueuedUses>();
+    let pending = world.resource::<crate::compute_camera::PendingCompute>();
+    owned.iter().any(|&entity| {
+        queued.contains(entity)
+            || pending.contains(entity)
+            || world.get::<crate::graphics::Queued>(entity).is_some()
+            || canvases
+                .iter(world)
+                .any(|(surface, queued)| queued && surface.0 == entity)
+            || buffers
+                .iter(world)
+                .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
+    })
 }
 
 /// Closes the recorded commands of every graphics but `except` that refer to `entity`.
@@ -193,9 +221,31 @@ pub fn touch(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
+/// The graphics that renders into the surface `entity`.
+fn canvas_owner(world: &mut World, entity: Entity) -> Option<Entity> {
+    world
+        .query::<(Entity, &crate::graphics::GraphicsSurface)>()
+        .iter(world)
+        .find(|(_, surface)| surface.0 == entity)
+        .map(|(graphics, _)| graphics)
+}
+
+/// Closes what is recorded to use or render into `entity`.
+fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<()> {
+    if let Some(owner) = canvas_owner(app.world_mut(), entity) {
+        crate::graphics::close(app, owner)?;
+    }
+    close_users(app, entity, None)
+}
+
 /// Closes the recorded commands that use `entity` and says whether queued work still uses it.
 pub fn queued_use(app: &mut App, entity: Entity) -> Result<bool> {
-    close_users(app, entity, None)?;
+    close_writers_and_users(app, entity)?;
+    if let Some(owner) = canvas_owner(app.world_mut(), entity)
+        && app.world().get::<crate::graphics::Queued>(owner).is_some()
+    {
+        return Ok(true);
+    }
     let surface = app
         .world()
         .get::<crate::graphics::GraphicsSurface>(entity)
@@ -233,8 +283,9 @@ pub fn kernel_placement(app: &mut App, shader: Entity) -> Result<KernelPlacement
         }));
     }
     for &entity in &touches {
-        close_users(app, entity, None)?;
+        close_writers_and_users(app, entity)?;
     }
+    crate::graphics::publish_read(app, None, &touches)?;
     let mut canvases = app.world_mut().query::<(
         &crate::graphics::GraphicsSurface,
         Has<crate::graphics::Queued>,

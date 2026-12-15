@@ -254,3 +254,39 @@ frame = 3
 name = "py_material_edits_after_draw"
 python = "Demos/Tests/material_edits_after_draw.py"
 frame = 3
+
+# a white square on red, and on magenta
+[[case]]
+name = "py_graphics_set_after_end"
+python = "Demos/Tests/graphics_set_after_end.py"
+frame = 3
+
+# every sphere lit from the right
+[[case]]
+name = "py_lights_across_passes"
+python = "Demos/Tests/lights_across_passes.py"
+frame = 3
+
+# renders without hanging
+[[case]]
+name = "py_graphics_draw_each_other"
+python = "Demos/Tests/graphics_draw_each_other.py"
+frame = 3
+
+# a red square with a white circle
+[[case]]
+name = "py_graphics_destroyed_after_draw"
+python = "Demos/Tests/graphics_destroyed_after_draw.py"
+frame = 3
+
+# left grid red, right grid blue
+[[case]]
+name = "py_material_buffer_after_draw"
+python = "Demos/Tests/material_buffer_after_draw.py"
+frame = 3
+
+# both panels a red-blue split
+[[case]]
+name = "py_background_image_mid_frame"
+python = "Demos/Tests/background_image_mid_frame.py"
+frame = 3
