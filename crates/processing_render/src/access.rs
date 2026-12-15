@@ -180,8 +180,8 @@ pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Where a dispatch of the kernel `shader` runs, and the entities it binds.
-pub fn dispatch(app: &mut App, shader: Entity) -> Result<(WritePlan, Vec<Entity>)> {
+/// Where a dispatch of the kernel `shader` runs.
+pub fn dispatch(app: &mut App, shader: Entity) -> Result<WritePlan> {
     let world = app.world();
     let mut touches = Vec::new();
     if let Some(bindings) = world.get::<MaterialBindings>(shader) {
@@ -219,10 +219,10 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<(WritePlan, Vec<Entity>
             .any(|(surface, queued)| queued && surface.0 == entity)
     });
     if drawing {
-        return Ok((WritePlan::Pump, touches));
+        return Ok(WritePlan::Pump);
     }
     let conflicts = overlap(world.resource::<QueuedAccess>(), &kernel(world, shader));
-    Ok((plan(conflicts, true), touches))
+    Ok(plan(conflicts, true))
 }
 
 /// Call before changing what queued work binds of `entity` (its size, sampler, or buffers): work that
@@ -284,6 +284,10 @@ impl QueuedAccess {
     pub fn clear(&mut self) {
         self.reads.clear();
         self.writes.clear();
+    }
+
+    fn uses(&self, id: &Id) -> bool {
+        self.reads.contains(id) || self.writes.contains(id)
     }
 
     pub fn writes(&self) -> impl Iterator<Item = Id> + '_ {
@@ -375,4 +379,39 @@ fn parameter_writes(shader: &DynamicShader, name: &str) -> bool {
             ParameterCategory::StorageTexture => true,
             _ => false,
         })
+}
+
+/// Whether recorded or queued work still uses `entity` or what it owns, so destroying it waits.
+pub fn in_use(world: &mut World, entity: Entity) -> bool {
+    let mut owned = vec![entity];
+    if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(entity) {
+        owned.push(surface.0);
+    }
+    let owner = world
+        .query::<(Entity, &crate::graphics::GraphicsSurface)>()
+        .iter(world)
+        .find(|(_, surface)| surface.0 == entity)
+        .map(|(graphics, _)| graphics);
+    owned.extend(owner);
+    // a graphics still drawing renders into what it owns
+    let drawing = owned.iter().any(|&entity| {
+        world.get::<crate::graphics::Queued>(entity).is_some()
+            || world
+                .get::<crate::render::command::CommandBuffer>(entity)
+                .is_some_and(|buffer| !buffer.commands.is_empty())
+    });
+    if drawing {
+        return true;
+    }
+    let mut access = Access::default();
+    for &entity in &owned {
+        access.read(world, entity);
+    }
+    let queued = world.resource::<QueuedAccess>();
+    if access.reads.iter().any(|id| queued.uses(id)) {
+        return true;
+    }
+    owned
+        .into_iter()
+        .any(|entity| crate::uses::recorded(world, entity))
 }

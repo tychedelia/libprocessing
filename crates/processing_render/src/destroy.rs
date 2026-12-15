@@ -13,7 +13,7 @@ pub fn request(
     entity: Entity,
     destroy: impl FnOnce(&mut World) -> Result<()> + Send + Sync + 'static,
 ) -> Result<()> {
-    if crate::uses::in_use(world, entity) {
+    if crate::access::in_use(world, entity) {
         world
             .get_resource_or_insert_with(PendingDestroys::default)
             .0
@@ -32,7 +32,7 @@ pub fn run_pending(world: &mut World) {
     let waiting = std::mem::take(&mut pending.0);
     let mut still_waiting = Vec::new();
     for (entity, destroy) in waiting {
-        if crate::uses::in_use(world, entity) {
+        if crate::access::in_use(world, entity) {
             still_waiting.push((entity, destroy));
         } else if let Err(error) = destroy(world) {
             debug!("deferred destroy failed: {error}");
@@ -48,9 +48,8 @@ pub fn run_pending(world: &mut World) {
 mod tests {
     use super::*;
     use crate::{
-        compute_camera::PendingCompute,
+        access::QueuedAccess,
         render::command::{CommandBuffer, DrawCommand},
-        uses::QueuedUses,
     };
 
     #[derive(Component)]
@@ -65,8 +64,7 @@ mod tests {
 
     fn world() -> World {
         let mut world = World::new();
-        world.init_resource::<QueuedUses>();
-        world.init_resource::<PendingCompute>();
+        world.init_resource::<QueuedAccess>();
         world
     }
 

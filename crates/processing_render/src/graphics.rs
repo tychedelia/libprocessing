@@ -1268,18 +1268,6 @@ pub fn invalidate_pixels(app: &mut App, entity: Entity) {
 
 /// Makes the CPU copy current: one readback serves every read until the next draw
 fn ensure_pixels(app: &mut App, entity: Entity) -> Result<()> {
-    let surface = app.world().get::<GraphicsSurface>(entity).map(|s| s.0);
-    if let Some(surface) = surface
-        && app
-            .world()
-            .resource::<crate::compute_camera::PendingCompute>()
-            .contains(surface)
-    {
-        pump(app);
-        if let Some(mut graphics) = app.world_mut().get_mut::<Graphics>(entity) {
-            graphics.pixels = None;
-        }
-    }
     let cached = app
         .world()
         .get::<Graphics>(entity)

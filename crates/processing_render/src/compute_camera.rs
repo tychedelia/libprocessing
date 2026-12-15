@@ -4,10 +4,7 @@ use bevy::{
         CameraOutputMode, ClearColorConfig, ImageRenderTarget, RenderTarget,
         visibility::RenderLayers,
     },
-    ecs::{
-        entity::{EntityHashMap, EntityHashSet},
-        schedule::ScheduleLabel,
-    },
+    ecs::{entity::EntityHashMap, schedule::ScheduleLabel},
     math::URect,
     prelude::*,
     render::{
@@ -34,7 +31,6 @@ pub struct ComputeCameraPlugin;
 impl Plugin for ComputeCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ComputeCameras>()
-            .init_resource::<PendingCompute>()
             .init_resource::<OpenWrites>()
             .add_plugins(ExtractComponentPlugin::<QueuedCompute>::default());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -72,20 +68,6 @@ pub enum ComputeWork {
 #[derive(Component, Clone, Default, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct QueuedCompute(Vec<ComputeWork>);
-
-/// What queued compute work reads or writes.
-#[derive(Resource, Default)]
-pub struct PendingCompute(EntityHashSet);
-
-impl PendingCompute {
-    pub fn contains(&self, entity: Entity) -> bool {
-        self.0.contains(&entity)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.0.iter().copied()
-    }
-}
 
 #[derive(Resource, Default)]
 struct ComputeCameras {
@@ -153,7 +135,7 @@ fn camera(world: &mut World) -> Entity {
     camera
 }
 
-fn queue(world: &mut World, work: ComputeWork, touches: &[Entity], access: &crate::access::Access) {
+fn queue(world: &mut World, work: ComputeWork, access: &crate::access::Access) {
     let camera = camera(world);
     if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
         queued.0.push(work);
@@ -161,19 +143,14 @@ fn queue(world: &mut World, work: ComputeWork, touches: &[Entity], access: &crat
     world
         .resource_mut::<crate::access::QueuedAccess>()
         .record(access);
-    world
-        .resource_mut::<PendingCompute>()
-        .0
-        .extend(touches.iter().copied());
 }
 
 /// Runs the dispatch `kernel` of `shader` after everything queued so far, in the next update.
-pub fn queue_kernel(app: &mut App, shader: Entity, kernel: KernelDispatch, touches: &[Entity]) {
+pub fn queue_kernel(app: &mut App, shader: Entity, kernel: KernelDispatch) {
     let access = crate::access::kernel(app.world(), shader);
     queue(
         app.world_mut(),
         ComputeWork::Kernel(Box::new(kernel)),
-        touches,
         &access,
     );
 }
@@ -242,7 +219,7 @@ fn open_write(world: &mut World, entity: Entity, write: OpenWrite) {
         .map_or(0, |queued| queued.0.len());
     let mut access = crate::access::Access::default();
     access.write(world, entity);
-    queue(world, ComputeWork::Open, &[entity], &access);
+    queue(world, ComputeWork::Open, &access);
     world
         .resource_mut::<OpenWrites>()
         .0
@@ -407,16 +384,8 @@ pub(crate) fn stage_open_writes(world: &mut World) {
     }
 }
 
-/// Renders queued compute work that uses `entity`, so the CPU can read what it wrote.
-pub fn settle(app: &mut App, entity: Entity) {
-    if app.world().resource::<PendingCompute>().contains(entity) {
-        crate::graphics::pump(app);
-    }
-}
-
 /// Every compute camera has run.
 pub(crate) fn rendered(world: &mut World) {
-    world.resource_mut::<PendingCompute>().0.clear();
     let mut cameras = world.resource_mut::<ComputeCameras>();
     let used: Vec<Entity> = cameras.pool[..cameras.used].to_vec();
     cameras.used = 0;

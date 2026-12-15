@@ -131,7 +131,6 @@ impl Plugin for ProcessingRenderPlugin {
         });
 
         app.init_resource::<graphics::QueueOrder>()
-            .init_resource::<uses::QueuedUses>()
             .init_resource::<access::QueuedAccess>()
             .init_resource::<render::pool::BatchMaterials>()
             .add_systems(First, activate_cameras)
@@ -3077,7 +3076,7 @@ pub fn compute_set(
 
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
-        let (plan, touches) = access::dispatch(app, entity)?;
+        let plan = access::dispatch(app, entity)?;
         if plan == access::WritePlan::Pump {
             graphics::pump(app);
         }
@@ -3102,7 +3101,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
             result => result?,
         }
         if queued {
-            compute_camera::queue_kernel(app, entity, kernel, &touches);
+            compute_camera::queue_kernel(app, entity, kernel);
         } else {
             // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;

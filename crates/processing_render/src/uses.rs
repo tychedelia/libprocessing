@@ -1,24 +1,10 @@
-use bevy::{ecs::entity::EntityHashSet, platform::collections::HashMap, prelude::*};
+use bevy::{platform::collections::HashMap, prelude::*};
 use processing_core::error::Result;
 
 use crate::{
     render::command::{CommandBuffer, Read},
     shader_value::ShaderValue,
 };
-
-/// Everything a closed pass still waiting to render will read.
-#[derive(Resource, Default)]
-pub struct QueuedUses(EntityHashSet);
-
-impl QueuedUses {
-    pub fn contains(&self, entity: Entity) -> bool {
-        self.0.contains(&entity)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.0.iter().copied()
-    }
-}
 
 /// `entity` and the buffers it stands for when bound.
 pub(crate) fn expand(world: &World, entity: Entity, mut f: impl FnMut(Entity)) {
@@ -132,7 +118,7 @@ fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: En
     found
 }
 
-/// Adds what `graphics`' closed commands and their starting style `carried` read to the queued uses.
+/// Records what `graphics`' closed commands and their starting style `carried` read and write.
 pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>, presents: bool) {
     let Some(buffer) = world.get::<CommandBuffer>(graphics) else {
         return;
@@ -153,24 +139,14 @@ pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>, p
     world
         .resource_mut::<crate::access::QueuedAccess>()
         .record(&access);
-    let Some(buffer) = world.get::<CommandBuffer>(graphics) else {
-        return;
-    };
-    let mut reads = carried;
-    for (&entity, &read) in &buffer.references {
-        if read == Read::AtRender {
-            reads.push(entity);
-            read_through(world, entity, |read| reads.push(read));
-        }
-    }
-    let drained = buffer.commands.is_empty();
-    world.resource_mut::<QueuedUses>().0.extend(reads);
-    if drained && let Some(mut buffer) = world.get_mut::<CommandBuffer>(graphics) {
+    if let Some(mut buffer) = world.get_mut::<CommandBuffer>(graphics)
+        && buffer.commands.is_empty()
+    {
         buffer.references.clear();
     }
 }
 
-/// Adds what a queued filter pass of `shader` over `graphics` uses to the queued uses.
+/// Records what a queued filter pass of `shader` over `graphics` reads and writes.
 pub(crate) fn queue_bindings(world: &mut World, shader: Entity, graphics: Entity) {
     let mut access = crate::access::Access::default();
     access.bindings(world, shader);
@@ -179,49 +155,20 @@ pub(crate) fn queue_bindings(world: &mut World, shader: Entity, graphics: Entity
     world
         .resource_mut::<crate::access::QueuedAccess>()
         .record(&access);
-    let mut reads = Vec::new();
-    if let Some(bindings) = world.get::<MaterialBindings>(shader) {
-        for bound in bindings.entities() {
-            expand(world, bound, |entity| reads.push(entity));
-        }
-    }
-    world.resource_mut::<QueuedUses>().0.extend(reads);
 }
 
 /// Every queued pass has rendered.
 pub(crate) fn rendered(world: &mut World) {
-    world.resource_mut::<QueuedUses>().0.clear();
     world.resource_mut::<crate::access::QueuedAccess>().clear();
 }
 
-/// Whether any recorded or queued work still uses `entity` or what it owns.
-pub fn in_use(world: &mut World, entity: Entity) -> bool {
+/// Whether recorded commands of any graphics refer to `entity`.
+pub(crate) fn recorded(world: &mut World, entity: Entity) -> bool {
     let mut buffers = world.query::<(Entity, &CommandBuffer)>();
-    let mut canvases = world.query::<(
-        &crate::graphics::GraphicsSurface,
-        Has<crate::graphics::Queued>,
-    )>();
     let world: &World = world;
-    let mut owned = vec![entity];
-    if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(entity) {
-        owned.push(surface.0);
-    }
-    if world.get::<crate::particles::Particles>(entity).is_some() {
-        read_through(world, entity, |buffer| owned.push(buffer));
-    }
-    let queued = world.resource::<QueuedUses>();
-    let pending = world.resource::<crate::compute_camera::PendingCompute>();
-    owned.iter().any(|&entity| {
-        queued.contains(entity)
-            || pending.contains(entity)
-            || world.get::<crate::graphics::Queued>(entity).is_some()
-            || canvases
-                .iter(world)
-                .any(|(surface, queued)| queued && surface.0 == entity)
-            || buffers
-                .iter(world)
-                .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
-    })
+    buffers
+        .iter(world)
+        .any(|(graphics, buffer)| refers_to(world, graphics, buffer, entity))
 }
 
 /// Closes the recorded commands of every graphics but `except` that refer to `entity`.
