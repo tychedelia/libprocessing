@@ -147,16 +147,22 @@ pub enum WritePlan {
 /// Call before writing `entity` on the GPU; `orderable` if the write can run as ordered work.
 pub fn write(app: &mut App, entity: Entity, orderable: bool) -> Result<WritePlan> {
     let conflicts = conflicts(app, &[], &[entity])?;
-    Ok(plan(conflicts, orderable))
+    let world = app.world();
+    let mut access = Access::default();
+    access.write(world, entity);
+    let queued = world.resource::<QueuedAccess>();
+    let after_gpu_writes = access
+        .writes
+        .iter()
+        .any(|id| queued.gpu_writes.contains(id));
+    Ok(plan(conflicts, orderable, after_gpu_writes))
 }
 
-fn plan(conflicts: Conflicts, orderable: bool) -> WritePlan {
+fn plan(conflicts: Conflicts, orderable: bool, after_gpu_writes: bool) -> WritePlan {
     if !conflicts.any() {
         WritePlan::Now
     } else if orderable {
-        WritePlan::Ordered {
-            after_gpu_writes: conflicts.writers,
-        }
+        WritePlan::Ordered { after_gpu_writes }
     } else {
         WritePlan::Pump
     }
@@ -222,7 +228,7 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<WritePlan> {
         return Ok(WritePlan::Pump);
     }
     let conflicts = overlap(world.resource::<QueuedAccess>(), &kernel(world, shader));
-    Ok(plan(conflicts, true))
+    Ok(plan(conflicts, true, conflicts.writers))
 }
 
 /// Call before changing what queued work binds of `entity` (its size, sampler, or buffers): work that
@@ -273,10 +279,18 @@ pub fn kernel(world: &World, shader: Entity) -> Access {
 pub struct QueuedAccess {
     reads: HashSet<Id>,
     writes: HashSet<Id>,
+    /// Writes the GPU computes, rather than copies from a CPU copy.
+    gpu_writes: HashSet<Id>,
 }
 
 impl QueuedAccess {
     pub fn record(&mut self, access: &Access) {
+        self.record_copy(access);
+        self.gpu_writes.extend(access.writes.iter().copied());
+    }
+
+    /// Records work that copies CPU data, which leaves CPU copies current.
+    pub fn record_copy(&mut self, access: &Access) {
         self.reads.extend(access.reads.iter().copied());
         self.writes.extend(access.writes.iter().copied());
     }
@@ -284,6 +298,11 @@ impl QueuedAccess {
     pub fn clear(&mut self) {
         self.reads.clear();
         self.writes.clear();
+        self.gpu_writes.clear();
+    }
+
+    pub fn gpu_writes(&self) -> impl Iterator<Item = Id> + '_ {
+        self.gpu_writes.iter().copied()
     }
 
     fn uses(&self, id: &Id) -> bool {
@@ -393,6 +412,15 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
         .find(|(_, surface)| surface.0 == entity)
         .map(|(graphics, _)| graphics);
     owned.extend(owner);
+    if let Some(particles) = world.get::<Particles>(entity) {
+        owned.extend(particles.buffers.values().copied());
+        if let Some(connectivity) = particles.connectivity {
+            owned.extend([connectivity.index_buffer, connectivity.indirect_buffer]);
+        }
+        if let Some(lists) = particles.neighbor_lists {
+            owned.extend([lists.neighbors, lists.count]);
+        }
+    }
     // a graphics still drawing renders into what it owns
     let drawing = owned.iter().any(|&entity| {
         world.get::<crate::graphics::Queued>(entity).is_some()

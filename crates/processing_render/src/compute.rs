@@ -203,7 +203,7 @@ pub fn read_buffer_gpu(
 pub fn invalidate_written(world: &mut World) {
     let written: Vec<crate::access::Id> = world
         .resource::<crate::access::QueuedAccess>()
-        .writes()
+        .gpu_writes()
         .collect();
     invalidate(world, &written);
 }
@@ -428,6 +428,14 @@ impl KernelParams<'_> {
         for (name, resolved) in &kernel.mesh_bindings {
             if reflection.parameter(name).is_none() {
                 return Err(ProcessingError::UnknownShaderProperty(name.clone()));
+            }
+            let mesh = match resolved {
+                ResolvedMeshBinding::Attribute { mesh, .. }
+                | ResolvedMeshBinding::Index { mesh } => mesh.id(),
+            };
+            // a mesh just made, like a copy taken on edit, reaches the GPU in the next update
+            if self.render_meshes.get(mesh).is_none() {
+                return Err(ProcessingError::ResourceNotReady(name.clone()));
             }
             resolve_mesh_binding(resolved, &self.render_meshes, &self.mesh_allocator)?;
         }

@@ -212,14 +212,21 @@ pub fn seal(app: &mut App, entity: Entity) {
 }
 
 fn open_write(world: &mut World, entity: Entity, write: OpenWrite) {
-    debug_assert!(!world.resource::<OpenWrites>().0.contains_key(&entity));
+    if let Some(&(camera, index, _)) = world.resource::<OpenWrites>().0.get(&entity) {
+        stage(world, camera, index, entity);
+    }
     let camera = camera(world);
     let index = world
         .get::<QueuedCompute>(camera)
         .map_or(0, |queued| queued.0.len());
     let mut access = crate::access::Access::default();
     access.write(world, entity);
-    queue(world, ComputeWork::Open, &access);
+    if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
+        queued.0.push(ComputeWork::Open);
+    }
+    world
+        .resource_mut::<crate::access::QueuedAccess>()
+        .record_copy(&access);
     world
         .resource_mut::<OpenWrites>()
         .0

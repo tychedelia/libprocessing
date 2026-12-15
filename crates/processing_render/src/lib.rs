@@ -725,6 +725,13 @@ pub fn renderer_info() -> error::Result<RendererInfo> {
 /// Destroy the graphics surface and free its resources.
 pub fn graphics_destroy(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
+        // what it drew but never finished is dropped with it
+        if let Some(mut buffer) = app
+            .world_mut()
+            .get_mut::<render::command::CommandBuffer>(graphics_entity)
+        {
+            buffer.clear();
+        }
         destroy::request(app.world_mut(), graphics_entity, move |world| {
             world
                 .run_system_cached_with(graphics::destroy, graphics_entity)

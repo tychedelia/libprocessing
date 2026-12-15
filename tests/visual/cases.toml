@@ -308,3 +308,15 @@ frame = 3
 name = "py_mesh_edit_after_draw"
 python = "Demos/Tests/mesh_edit_after_draw.py"
 frame = 3
+
+# three points on top, the outer two below
+[[case]]
+name = "py_buffer_writes_after_draw"
+python = "Demos/Tests/buffer_writes_after_draw.py"
+frame = 3
+
+# a grid of red spheres
+[[case]]
+name = "py_particles_destroyed_while_filling"
+python = "Demos/Tests/particles_destroyed_while_filling.py"
+frame = 3
