@@ -54,33 +54,36 @@ pub fn queued_write(app: &mut App, entity: Entity) -> Result<bool> {
     Ok(written_by_queued(app.world(), entity))
 }
 
-/// The entities a material reads besides its own asset, by uniform name.
+/// The entities a material reads besides its own asset, by uniform name, and whether its shader can
+/// write them.
 #[derive(Component, Default)]
-pub struct MaterialBindings(HashMap<String, Vec<Entity>>);
+pub struct MaterialBindings(HashMap<String, (Vec<Entity>, bool)>);
 
 impl MaterialBindings {
     const SHADER: &'static str = "";
 
     pub fn with_shader(shader: Entity) -> Self {
         let mut bindings = Self::default();
-        bindings.0.insert(Self::SHADER.into(), vec![shader]);
+        bindings
+            .0
+            .insert(Self::SHADER.into(), (vec![shader], false));
         bindings
     }
 
-    pub fn bind(&mut self, name: &str, value: &ShaderValue) {
+    pub fn bind(&mut self, name: &str, value: &ShaderValue, writes: bool) {
         let mut entities = Vec::new();
         value.entities(|entity| entities.push(entity));
         if entities.is_empty() {
             self.0.remove(name);
         } else {
-            self.0.insert(name.into(), entities);
+            self.0.insert(name.into(), (entities, writes));
         }
     }
 
     pub fn bind_entity(&mut self, name: &str, entity: Option<Entity>) {
         match entity {
             Some(entity) => {
-                self.0.insert(name.into(), vec![entity]);
+                self.0.insert(name.into(), (vec![entity], false));
             }
             None => {
                 self.0.remove(name);
@@ -88,8 +91,16 @@ impl MaterialBindings {
         }
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&[Entity], bool)> + '_ {
+        self.0
+            .values()
+            .map(|(entities, writes)| (entities.as_slice(), *writes))
+    }
+
     fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
-        self.0.values().flatten().copied()
+        self.0
+            .values()
+            .flat_map(|(entities, _)| entities.iter().copied())
     }
 }
 
@@ -146,7 +157,26 @@ fn refers_to(world: &World, graphics: Entity, buffer: &CommandBuffer, entity: En
 }
 
 /// Adds what `graphics`' closed commands and their starting style `carried` read to the queued uses.
-pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>) {
+pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>, presents: bool) {
+    let Some(buffer) = world.get::<CommandBuffer>(graphics) else {
+        return;
+    };
+    let mut access = crate::access::Access::default();
+    for &entity in &carried {
+        access.use_entity(world, entity);
+    }
+    for (&entity, &read) in &buffer.references {
+        if read == Read::AtRender {
+            access.use_entity(world, entity);
+        }
+    }
+    access.writes.push(crate::access::Id::Entity(graphics));
+    if presents {
+        access.output(world, graphics);
+    }
+    world
+        .resource_mut::<crate::access::QueuedAccess>()
+        .record(&access);
     let Some(buffer) = world.get::<CommandBuffer>(graphics) else {
         return;
     };
@@ -171,8 +201,15 @@ pub(crate) fn queue(world: &mut World, graphics: Entity, carried: Vec<Entity>) {
     }
 }
 
-/// Adds what a queued shader pass of `shader` samples at render to the queued uses.
-pub(crate) fn queue_bindings(world: &mut World, shader: Entity) {
+/// Adds what a queued filter pass of `shader` over `graphics` uses to the queued uses.
+pub(crate) fn queue_bindings(world: &mut World, shader: Entity, graphics: Entity) {
+    let mut access = crate::access::Access::default();
+    access.bindings(world, shader);
+    access.reads.push(crate::access::Id::Entity(graphics));
+    access.writes.push(crate::access::Id::Entity(graphics));
+    world
+        .resource_mut::<crate::access::QueuedAccess>()
+        .record(&access);
     let mut reads = Vec::new();
     if let Some(bindings) = world.get::<MaterialBindings>(shader) {
         for bound in bindings.entities() {
@@ -185,6 +222,7 @@ pub(crate) fn queue_bindings(world: &mut World, shader: Entity) {
 /// Every queued pass has rendered.
 pub(crate) fn rendered(world: &mut World) {
     world.resource_mut::<QueuedUses>().0.clear();
+    world.resource_mut::<crate::access::QueuedAccess>().clear();
 }
 
 /// Whether any recorded or queued work still uses `entity` or what it owns.
@@ -273,7 +311,7 @@ fn canvas_owner(world: &mut World, entity: Entity) -> Option<Entity> {
 }
 
 /// Closes what is recorded to use or render into `entity`.
-fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<()> {
+pub(crate) fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<()> {
     if let Some(owner) = canvas_owner(app.world_mut(), entity) {
         crate::graphics::close(app, owner)?;
     }
@@ -282,6 +320,12 @@ fn close_writers_and_users(app: &mut App, entity: Entity) -> Result<()> {
 
 /// Closes the recorded commands that use `entity` and says whether queued work still uses it.
 pub fn queued_use(app: &mut App, entity: Entity) -> Result<bool> {
+    let used = queued_use_old(app, entity)?;
+    crate::access::check_against(app, entity, used, "use");
+    Ok(used)
+}
+
+fn queued_use_old(app: &mut App, entity: Entity) -> Result<bool> {
     close_writers_and_users(app, entity)?;
     if let Some(owner) = canvas_owner(app.world_mut(), entity)
         && app.world().get::<crate::graphics::Queued>(owner).is_some()

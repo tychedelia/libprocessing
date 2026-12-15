@@ -153,23 +153,28 @@ fn camera(world: &mut World) -> Entity {
     camera
 }
 
-fn queue(world: &mut World, work: ComputeWork, touches: &[Entity]) {
+fn queue(world: &mut World, work: ComputeWork, touches: &[Entity], access: &crate::access::Access) {
     let camera = camera(world);
     if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
         queued.0.push(work);
     }
+    world
+        .resource_mut::<crate::access::QueuedAccess>()
+        .record(access);
     world
         .resource_mut::<PendingCompute>()
         .0
         .extend(touches.iter().copied());
 }
 
-/// Runs `kernel` after everything queued so far, in the next update.
-pub fn queue_kernel(app: &mut App, kernel: KernelDispatch, touches: &[Entity]) {
+/// Runs the dispatch `kernel` of `shader` after everything queued so far, in the next update.
+pub fn queue_kernel(app: &mut App, shader: Entity, kernel: KernelDispatch, touches: &[Entity]) {
+    let access = crate::access::kernel(app.world(), shader);
     queue(
         app.world_mut(),
         ComputeWork::Kernel(Box::new(kernel)),
         touches,
+        &access,
     );
 }
 
@@ -235,7 +240,9 @@ fn open_write(world: &mut World, entity: Entity, write: OpenWrite) {
     let index = world
         .get::<QueuedCompute>(camera)
         .map_or(0, |queued| queued.0.len());
-    queue(world, ComputeWork::Open, &[entity]);
+    let mut access = crate::access::Access::default();
+    access.write(world, entity);
+    queue(world, ComputeWork::Open, &[entity], &access);
     world
         .resource_mut::<OpenWrites>()
         .0

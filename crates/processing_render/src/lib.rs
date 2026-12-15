@@ -1,5 +1,6 @@
 #![allow(clippy::module_inception)]
 
+pub mod access;
 pub mod asset;
 pub mod camera;
 pub mod ci;
@@ -131,6 +132,7 @@ impl Plugin for ProcessingRenderPlugin {
 
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<uses::QueuedUses>()
+            .init_resource::<access::QueuedAccess>()
             .init_resource::<render::pool::BatchMaterials>()
             .add_systems(First, activate_cameras)
             .add_systems(Last, unqueue)
@@ -2445,12 +2447,13 @@ pub fn material_set(
                 (entity, name.clone(), value.clone()),
             )
             .unwrap()?;
+        let writes = access::binding_writes(app.world(), entity, &name, &value);
         if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
             material
                 .entry::<uses::MaterialBindings>()
                 .or_default()
                 .into_mut()
-                .bind(&name, &value);
+                .bind(&name, &value, writes);
         }
         Ok(())
     })
@@ -3058,12 +3061,13 @@ pub fn shader_set(
                 )
                 .unwrap()?;
         }
+        let writes = access::binding_writes(app.world(), entity, &name, &value);
         app.world_mut()
             .entity_mut(entity)
             .entry::<uses::MaterialBindings>()
             .or_default()
             .into_mut()
-            .bind(&name, &value);
+            .bind(&name, &value, writes);
         Ok(())
     })
 }
@@ -3079,6 +3083,7 @@ pub fn compute_set(
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
         let placement = uses::kernel_placement(app, entity)?;
+        access::check_kernel(app.world(), entity, placement.queue);
         if placement.pump {
             graphics::pump(app);
         }
@@ -3103,7 +3108,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
             result => result?,
         }
         if queued {
-            compute_camera::queue_kernel(app, kernel, &placement.touches);
+            compute_camera::queue_kernel(app, entity, kernel, &placement.touches);
         } else {
             // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;

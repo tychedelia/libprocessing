@@ -1008,7 +1008,8 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     publish_read(app, Some(entity), &reads)?;
     make_room(app, entity)?;
     let world = app.world_mut();
-    if world.entity(entity).contains::<Present>() {
+    let presents = world.entity(entity).contains::<Present>();
+    if presents {
         world.entity_mut(entity).remove::<Unpublished>();
     }
     let mut carried = Vec::new();
@@ -1035,7 +1036,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         .remove::<(Flush, FlushInto)>()
         .insert(Queued);
     world.entity_mut(segment).insert(Queued);
-    crate::uses::queue(world, entity, carried);
+    crate::uses::queue(world, entity, carried, presents);
     Ok(())
 }
 

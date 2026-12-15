@@ -1,0 +1,246 @@
+use bevy::{platform::collections::HashSet, prelude::*, render::storage::ShaderBuffer};
+use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
+use processing_core::error::Result;
+
+use crate::{
+    compute::{Buffer, Compute},
+    geometry::Geometry,
+    image::Image,
+    material::custom::CustomMaterial,
+    particles::{Particles, grid::Grid},
+    render::{filter::Filter, material::UntypedMaterial},
+    shader_value::ShaderValue,
+    uses::MaterialBindings,
+};
+
+/// What queued or recorded work tracks: a physical resource where there is one, else the entity.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Id {
+    Entity(Entity),
+    Image(AssetId<bevy::image::Image>),
+    Buffer(AssetId<ShaderBuffer>),
+    Mesh(AssetId<Mesh>),
+}
+
+/// The identities `entity` stands for when work uses it.
+pub fn resolve(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
+    if let Some(image) = world.get::<Image>(entity) {
+        f(Id::Image(image.handle.id()));
+    } else if let Some(buffer) = world.get::<Buffer>(entity) {
+        f(Id::Buffer(buffer.handle.id()));
+    } else if let Some(geometry) = world.get::<Geometry>(entity) {
+        f(Id::Mesh(geometry.handle.id()));
+    } else if let Some(grid) = world.get::<Grid>(entity) {
+        for buffer in [grid.offsets, grid.cursor, grid.sorted] {
+            resolve(world, buffer, f);
+        }
+    } else if let Some(particles) = world.get::<Particles>(entity) {
+        for &buffer in particles.buffers.values() {
+            resolve(world, buffer, f);
+        }
+        if let Some(connectivity) = particles.connectivity {
+            resolve(world, connectivity.index_buffer, f);
+            resolve(world, connectivity.indirect_buffer, f);
+        }
+        if let Some(lists) = particles.neighbor_lists {
+            resolve(world, lists.neighbors, f);
+            resolve(world, lists.count, f);
+        }
+    } else {
+        f(Id::Entity(entity));
+    }
+}
+
+/// What a piece of work reads and writes.
+#[derive(Default, Debug)]
+pub struct Access {
+    pub reads: Vec<Id>,
+    pub writes: Vec<Id>,
+}
+
+impl Access {
+    pub fn read(&mut self, world: &World, entity: Entity) {
+        resolve(world, entity, &mut |id| self.reads.push(id));
+    }
+
+    pub fn write(&mut self, world: &World, entity: Entity) {
+        resolve(world, entity, &mut |id| self.writes.push(id));
+    }
+
+    /// Reads `entity` as a draw or pass that names it does, with what its bindings read and write.
+    pub fn use_entity(&mut self, world: &World, entity: Entity) {
+        self.read(world, entity);
+        self.bindings(world, entity);
+    }
+
+    /// What the shader bindings `owner` carries read and write.
+    pub fn bindings(&mut self, world: &World, owner: Entity) {
+        let Some(bindings) = world.get::<MaterialBindings>(owner) else {
+            return;
+        };
+        for (entities, writes) in bindings.iter() {
+            for &entity in entities {
+                self.read(world, entity);
+                if writes {
+                    self.write(world, entity);
+                }
+            }
+        }
+    }
+
+    /// The output of the graphics `graphics`, if it has one.
+    pub fn output(&mut self, world: &World, graphics: Entity) {
+        if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(graphics) {
+            self.write(world, surface.0);
+        }
+    }
+}
+
+/// What a dispatch of the kernel `shader` reads and writes.
+pub fn kernel(world: &World, shader: Entity) -> Access {
+    let mut access = Access::default();
+    access.bindings(world, shader);
+    if let Some(compute) = world.get::<Compute>(shader) {
+        for binding in compute.mesh_bindings.values() {
+            match *binding {
+                crate::compute::MeshBindingRef::Attribute { geom, .. }
+                | crate::compute::MeshBindingRef::Index { geom } => access.read(world, geom),
+            }
+        }
+    }
+    access
+}
+
+/// What the passes waiting for the next update read and write.
+#[derive(Resource, Default)]
+pub struct QueuedAccess {
+    reads: HashSet<Id>,
+    writes: HashSet<Id>,
+}
+
+impl QueuedAccess {
+    pub fn record(&mut self, access: &Access) {
+        self.reads.extend(access.reads.iter().copied());
+        self.writes.extend(access.writes.iter().copied());
+    }
+
+    pub fn clear(&mut self) {
+        self.reads.clear();
+        self.writes.clear();
+    }
+}
+
+/// How queued work overlaps a piece of work about to happen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Conflicts {
+    /// Queued work reads something it writes.
+    pub readers: bool,
+    /// Queued work writes something it reads or writes.
+    pub writers: bool,
+}
+
+impl Conflicts {
+    pub fn any(self) -> bool {
+        self.readers || self.writers
+    }
+}
+
+/// Closes recorded work that touches `reads` or `writes`, then reports how queued work overlaps.
+pub fn conflicts(app: &mut App, reads: &[Entity], writes: &[Entity]) -> Result<Conflicts> {
+    for &entity in reads.iter().chain(writes) {
+        crate::uses::close_writers_and_users(app, entity)?;
+    }
+    let world = app.world();
+    let mut access = Access::default();
+    for &entity in reads {
+        access.read(world, entity);
+    }
+    for &entity in writes {
+        access.write(world, entity);
+    }
+    Ok(overlap(world.resource::<QueuedAccess>(), &access))
+}
+
+fn overlap(queued: &QueuedAccess, access: &Access) -> Conflicts {
+    Conflicts {
+        readers: access.writes.iter().any(|id| queued.reads.contains(id)),
+        writers: access
+            .reads
+            .iter()
+            .chain(&access.writes)
+            .any(|id| queued.writes.contains(id)),
+    }
+}
+
+/// Whether binding `value` as `name` on `owner` lets its shader write it.
+pub fn binding_writes(world: &World, owner: Entity, name: &str, value: &ShaderValue) -> bool {
+    let Some(shader) = shader_of(world, owner) else {
+        return false;
+    };
+    match value {
+        ShaderValue::Grid(_) => ["offsets", "sorted"]
+            .iter()
+            .any(|suffix| parameter_writes(shader, &format!("{name}_{suffix}"))),
+        _ => parameter_writes(shader, name),
+    }
+}
+
+fn shader_of(world: &World, owner: Entity) -> Option<&DynamicShader> {
+    if let Some(compute) = world.get::<Compute>(owner) {
+        return Some(&compute.shader);
+    }
+    if let Some(filter) = world.get::<Filter>(owner) {
+        return Some(&filter.shader);
+    }
+    let handle = world
+        .get::<UntypedMaterial>(owner)?
+        .0
+        .clone()
+        .try_typed::<CustomMaterial>()
+        .ok()?;
+    world
+        .resource::<Assets<CustomMaterial>>()
+        .get(&handle)
+        .map(|material| &material.shader)
+}
+
+fn parameter_writes(shader: &DynamicShader, name: &str) -> bool {
+    // reflection does not carry a storage texture's access mode, so any may write
+    shader
+        .reflection()
+        .parameter(name)
+        .is_some_and(|parameter| match parameter.category() {
+            ParameterCategory::Storage { read_only } => !read_only,
+            ParameterCategory::StorageTexture => true,
+            _ => false,
+        })
+}
+
+/// Whether the old use check and `conflicts` disagree, logged when `PROCESSING_ACCESS_ORACLE` is set.
+pub(crate) fn check_against(app: &mut App, entity: Entity, old: bool, what: &str) {
+    if std::env::var_os("PROCESSING_ACCESS_ORACLE").is_none() {
+        return;
+    }
+    let new = match conflicts(app, &[], &[entity]) {
+        Ok(conflicts) => conflicts.any(),
+        Err(_) => return,
+    };
+    if old && !new {
+        warn!("access oracle: {what} on {entity} conflicts by the old check only");
+    } else if new && !old {
+        info!("access oracle: {what} on {entity} conflicts by the new check only");
+    }
+}
+
+/// Logs where the old kernel placement and `conflicts` disagree, when `PROCESSING_ACCESS_ORACLE` is set.
+pub(crate) fn check_kernel(world: &World, shader: Entity, old: bool) {
+    if std::env::var_os("PROCESSING_ACCESS_ORACLE").is_none() {
+        return;
+    }
+    let new = overlap(world.resource::<QueuedAccess>(), &kernel(world, shader)).any();
+    if old && !new {
+        warn!("access oracle: kernel {shader} queues by the old check only");
+    } else if new && !old {
+        info!("access oracle: kernel {shader} queues by the new check only");
+    }
+}
