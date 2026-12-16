@@ -103,9 +103,6 @@ pub fn set_property(
     mut custom_materials: ResMut<Assets<custom::CustomMaterial>>,
     bindable: crate::shader_property::Bindable,
 ) -> error::Result<crate::shader_property::Tracking> {
-    let mut entities = Vec::new();
-    value.entities(|entity| entities.push(entity));
-    let pbr_tracking = vec![(name.clone(), entities, false)];
     let texture_handle = match &value {
         ShaderValue::Texture(img_entity) => Some(
             images
@@ -130,7 +127,7 @@ pub fn set_property(
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
         pbr::set_property(&mut extended.base, &name, &value, texture_handle)?;
-        return Ok(pbr_tracking);
+        return Ok(Vec::new());
     }
 
     if let Ok(handle) = untyped
@@ -142,7 +139,7 @@ pub fn set_property(
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
         pbr::set_property(&mut extended.base, &name, &value, texture_handle)?;
-        return Ok(pbr_tracking);
+        return Ok(Vec::new());
     }
 
     if let Ok(handle) = untyped.0.clone().try_typed::<custom::CustomMaterial>() {

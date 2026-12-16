@@ -4,7 +4,7 @@ mod plan;
 mod queued;
 mod recorded;
 
-pub use bindings::MaterialBindings;
+pub use bindings::{MaterialBindings, MaterialShader};
 pub use identity::{AssetOwners, Dependency, ResourceId, carried, uses};
 pub(crate) use identity::{disown_buffer, disown_image, own_buffer, own_image};
 pub use plan::{

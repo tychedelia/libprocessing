@@ -6,7 +6,7 @@ use bevy::{
     render::storage::ShaderBuffer,
 };
 
-use super::MaterialBindings;
+use super::{MaterialBindings, MaterialShader};
 use crate::{
     compute::{Buffer, Compute, MeshBindingRef},
     geometry::Geometry,
@@ -108,7 +108,7 @@ pub(super) fn identity(world: &World, entity: Entity, f: &mut impl FnMut(Entity,
     }
 }
 
-/// Something a use reads or writes; `entity` is `None` for a texture only a material asset holds.
+/// Something a use reads or writes; `entity` is `None` for a texture no image wraps.
 #[derive(Clone, Copy, Debug)]
 pub struct Dependency {
     pub entity: Option<Entity>,
@@ -130,6 +130,9 @@ pub(super) fn members(world: &World, entity: Entity, writes: bool, f: &mut impl 
 /// Everything a use of `entity` reads and writes.
 pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
     members(world, entity, false, f);
+    if let Some(shader) = world.get::<MaterialShader>(entity) {
+        members(world, shader.0, false, f);
+    }
     if let Some(bindings) = world.get::<MaterialBindings>(entity) {
         for (bound, writes) in bindings.iter() {
             for &bound in bound {
@@ -138,6 +141,7 @@ pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
         }
     }
     if let Some(base) = standard_base(world, entity) {
+        let owners = world.resource::<AssetOwners>();
         for texture in [
             &base.base_color_texture,
             &base.emissive_texture,
@@ -148,9 +152,10 @@ pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
         .into_iter()
         .flatten()
         {
+            let id = ResourceId::Image(texture.id());
             f(Dependency {
-                entity: None,
-                id: ResourceId::Image(texture.id()),
+                entity: owners.get(&id),
+                id,
                 writes: false,
             });
         }

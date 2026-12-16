@@ -2293,7 +2293,7 @@ pub fn material_create_custom(shader: Entity) -> error::Result<Entity> {
             .unwrap()?;
         app.world_mut()
             .entity_mut(material)
-            .insert(access::MaterialBindings::with_shader(shader));
+            .insert(access::MaterialShader(shader));
         Ok(material)
     })
 }
