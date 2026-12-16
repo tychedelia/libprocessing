@@ -5,7 +5,7 @@ use bevy::{
         RenderTarget, visibility::RenderLayers,
     },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
-    ecs::entity::EntityHashSet,
+    ecs::entity::EntityHashMap,
     ecs::query::QueryEntityError,
     light::cluster::ClusterConfig,
     math::{Mat4, Vec3A, Vec4},
@@ -1088,30 +1088,38 @@ pub(crate) fn enqueue_camera(world: &mut World, camera: Entity) -> isize {
     order
 }
 
-/// Graphics being closed or published, which nested closes and publishes skip.
-#[derive(Resource, Default)]
-struct Closing(EntityHashSet);
-
-/// Marks `graphics` as closing, false if it already is.
-fn begin_closing(app: &mut App, graphics: Entity) -> bool {
-    app.world_mut()
-        .get_resource_or_insert_with(Closing::default)
-        .0
-        .insert(graphics)
+/// How far a graphics has got through closing or publishing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    ClosingUsers,
+    Processing,
 }
 
-fn end_closing(app: &mut App, graphics: Entity) {
-    app.world_mut()
-        .resource_mut::<Closing>()
-        .0
-        .remove(&graphics);
+/// Graphics being closed or published; nested closes skip them, nested publishes skip them once processing.
+#[derive(Resource, Default)]
+struct Closing(EntityHashMap<Phase>);
+
+fn phase(app: &App, graphics: Entity) -> Option<Phase> {
+    app.world()
+        .get_resource::<Closing>()
+        .and_then(|closing| closing.0.get(&graphics).copied())
+}
+
+fn set_phase(app: &mut App, graphics: Entity, phase: Option<Phase>) {
+    let mut closing = app
+        .world_mut()
+        .get_resource_or_insert_with(Closing::default);
+    match phase {
+        Some(phase) => closing.0.insert(graphics, phase),
+        None => closing.0.remove(&graphics),
+    };
 }
 
 /// Whether `graphics` is being closed or published.
 pub(crate) fn is_closing(world: &World, graphics: Entity) -> bool {
     world
         .get_resource::<Closing>()
-        .is_some_and(|closing| closing.0.contains(&graphics))
+        .is_some_and(|closing| closing.0.contains_key(&graphics))
 }
 
 /// Turns the commands drawn so far into this graphics' pass, rendered by the next update.
@@ -1119,16 +1127,18 @@ pub fn close(app: &mut App, entity: Entity) -> Result<()> {
     app.world()
         .get_entity(entity)
         .map_err(|_| ProcessingError::GraphicsNotFound)?;
-    if !begin_closing(app, entity) {
+    if phase(app, entity).is_some() {
         return Ok(());
     }
+    set_phase(app, entity, Some(Phase::ClosingUsers));
     let result = close_passes(app, entity);
-    end_closing(app, entity);
+    set_phase(app, entity, None);
     result
 }
 
 fn close_passes(app: &mut App, entity: Entity) -> Result<()> {
     crate::access::close_graphics_users(app, entity)?;
+    set_phase(app, entity, Some(Phase::Processing));
     upload_dirty(app, entity)?;
     let presents = app.world().entity(entity).contains::<Present>();
     if !has_commands(app, entity) && !presents && !has_patches(app.world(), entity) {
@@ -1224,11 +1234,14 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
     if app.world().get::<NeedsPublish>(graphics).is_none() || has_commands(app, graphics) {
         return Ok(());
     }
-    if !begin_closing(app, graphics) {
+    // a reader closed while `graphics` closes its users still needs its finished edits
+    let outer = phase(app, graphics);
+    if outer == Some(Phase::Processing) {
         return Ok(());
     }
+    set_phase(app, graphics, Some(Phase::Processing));
     let result = publish_pass(app, graphics);
-    end_closing(app, graphics);
+    set_phase(app, graphics, outer);
     if let Ok(mut entity) = app.world_mut().get_entity_mut(graphics) {
         entity.remove::<Present>();
         if result.is_err() {
