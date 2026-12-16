@@ -8,7 +8,7 @@ use super::{
 };
 use crate::geometry::Geometry;
 
-/// What a piece of work reads and writes, resolved to physical resources.
+/// Resolved resource accesses of one operation.
 #[derive(Default, Debug, Clone)]
 pub struct AccessSet(Vec<Dependency>);
 
@@ -39,12 +39,12 @@ impl AccessSet {
         members(world, entity, true, &mut |dep| self.0.push(dep));
     }
 
-    /// What a draw or pass that names `entity` reads and writes.
+    /// Adds `entity` and everything bound to it.
     pub fn uses(&mut self, world: &World, entity: Entity) {
         uses(world, entity, &mut |dep| self.0.push(dep));
     }
 
-    /// The texture `graphics` draws into.
+    /// Adds the canvas of `graphics` as written.
     pub fn canvas(&mut self, graphics: Entity) {
         self.0.push(Dependency {
             entity: Some(graphics),
@@ -53,7 +53,7 @@ impl AccessSet {
         });
     }
 
-    /// The output of `graphics`, if it has one.
+    /// Adds the output image of `graphics` as written.
     pub fn output(&mut self, world: &World, graphics: Entity) {
         if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(graphics) {
             self.write(world, surface.0);
@@ -72,7 +72,7 @@ impl AccessSet {
         self.0.iter().filter(|dep| dep.writes).map(|dep| dep.id)
     }
 
-    /// The entities in the set, once each.
+    /// The distinct entities in the set.
     pub fn entities(&self) -> Vec<Entity> {
         let mut entities: Vec<Entity> = self.0.iter().filter_map(|dep| dep.entity).collect();
         entities.sort();
@@ -81,12 +81,12 @@ impl AccessSet {
     }
 }
 
-/// How queued work overlaps a piece of work about to happen.
+/// Hazards between queued work and an operation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Conflicts {
-    /// Queued work reads something it writes.
+    /// The operation writes a resource queued work reads.
     pub readers: bool,
-    /// Queued work writes something it reads or writes.
+    /// Queued work writes a resource the operation touches.
     pub writers: bool,
 }
 
@@ -96,7 +96,7 @@ impl Conflicts {
     }
 }
 
-/// How queued work overlaps `set`.
+/// The hazards between queued work and `set`.
 pub fn conflicts(world: &World, set: &AccessSet) -> Conflicts {
     let queued = world.resource::<QueuedAccess>();
     let mut conflicts = Conflicts::default();
@@ -107,26 +107,26 @@ pub fn conflicts(world: &World, set: &AccessSet) -> Conflicts {
     conflicts
 }
 
-/// Whether queued work computes anything in `set` on the GPU.
+/// Whether queued GPU work writes a resource in `set`.
 pub fn computed(world: &World, set: &AccessSet) -> bool {
     let queued = world.resource::<QueuedAccess>();
     set.ids().any(|id| queued.computes(&id))
 }
 
-/// Closes recorded work touching `set`, then reports how queued work overlaps it.
+/// Closes recorded work touching `set` and returns its hazards.
 pub fn check(app: &mut App, set: &AccessSet) -> Result<Conflicts> {
     close_dependencies(app, set)?;
     Ok(conflicts(app.world(), set))
 }
 
-/// When work on GPU data runs.
+/// When an operation on GPU data runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plan {
-    /// Nothing queued touches it: run now.
+    /// Runs immediately.
     Now,
-    /// Queued after the work touching it.
+    /// Runs in order after queued work.
     Ordered,
-    /// The work touching it renders first.
+    /// Runs after an update renders queued work.
     Pump,
 }
 
@@ -140,7 +140,7 @@ fn decide(conflicts: Conflicts, orderable: bool) -> Plan {
     }
 }
 
-/// Plans work that reads and writes `set`.
+/// Plans an operation on `set`.
 pub fn plan(app: &mut App, set: &AccessSet, orderable: bool) -> Result<Plan> {
     Ok(decide(check(app, set)?, orderable))
 }
@@ -183,7 +183,7 @@ pub fn edit_mesh(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Whether queued work must render before `entity` is read back.
+/// Whether an update must run before `entity` is read back.
 pub fn read(app: &mut App, entity: Entity, current: impl FnOnce(&World) -> bool) -> Result<bool> {
     let set = AccessSet::reading(app.world(), entity);
     if !check(app, &set)?.writers {
@@ -193,7 +193,7 @@ pub fn read(app: &mut App, entity: Entity, current: impl FnOnce(&World) -> bool)
     Ok(computed(world, &set) || !current(world))
 }
 
-/// Renders queued writers of `particles` before an instanced draw, since packing precedes cameras.
+/// Renders queued writers of `particles` before an instanced draw packs them.
 pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
     let set = AccessSet::reading(app.world(), particles);
     close_writers(app, &set)?;
@@ -203,14 +203,21 @@ pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Plans a dispatch of the kernel `shader`, returning what it reads and writes.
+/// Plans a dispatch of kernel `shader`, returning its accesses.
 pub fn dispatch(app: &mut App, shader: Entity) -> Result<(Plan, AccessSet)> {
     let set = AccessSet::using(app.world(), shader);
     close_dependencies(app, &set)?;
     crate::graphics::publish_read(app, None, &set)?;
     let world = app.world();
-    // a kernel binding a canvas still drawing waits for it to render
-    let drawing = set.entities().into_iter().any(|entity| {
+    if binds_queued_canvas(world, &set) {
+        return Ok((Plan::Pump, set));
+    }
+    Ok((decide(conflicts(world, &set), true), set))
+}
+
+/// Whether `set` binds the output of a graphics with queued passes.
+fn binds_queued_canvas(world: &World, set: &AccessSet) -> bool {
+    set.entities().into_iter().any(|entity| {
         world
             .get::<crate::graphics::SurfaceOwner>(entity)
             .is_some_and(|owner| {
@@ -218,11 +225,7 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<(Plan, AccessSet)> {
                     .get::<crate::graphics::PassCounts>(owner.graphics())
                     .is_some()
             })
-    });
-    if drawing {
-        return Ok((Plan::Pump, set));
-    }
-    Ok((decide(conflicts(world, &set), true), set))
+    })
 }
 
 /// Renders queued work using `entity` before its size, sampler or buffers change.
@@ -230,7 +233,6 @@ pub fn structural(app: &mut App, entity: Entity) -> Result<()> {
     if write(app, entity, false)? != Plan::Now {
         crate::graphics::pump(app);
     }
-    // the change that follows can alter what `entity` stands for
     dependencies_changed(app.world_mut());
     Ok(())
 }
@@ -254,7 +256,7 @@ pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
     close_dependencies(app, &set)
 }
 
-/// Whether recorded or queued work still uses `entity` or what it owns, so destroying it waits.
+/// Whether recorded, queued or closing work uses `entity` or what it owns.
 pub fn in_use(world: &mut World, entity: Entity) -> bool {
     let mut owned = vec![entity];
     identity(world, entity, &mut |member, _| owned.push(member));
@@ -266,20 +268,7 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
     }
     owned.sort();
     owned.dedup();
-    if owned
-        .iter()
-        .any(|&entity| crate::graphics::is_closing(world, entity))
-    {
-        return true;
-    }
-    // a graphics still drawing renders into what it owns
-    let drawing = owned.iter().any(|&entity| {
-        world.get::<crate::graphics::PassCounts>(entity).is_some()
-            || world
-                .get::<crate::render::command::CommandBuffer>(entity)
-                .is_some_and(|buffer| !buffer.commands.is_empty())
-    });
-    if drawing {
+    if owned.iter().any(|&entity| drawing(world, entity)) {
         return true;
     }
     let mut set = AccessSet::default();
@@ -288,4 +277,13 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
     }
     let queued = world.resource::<QueuedAccess>();
     set.ids().any(|id| queued.reads(&id) || queued.writes(&id)) || recorded(world, &set)
+}
+
+/// Whether `graphics` is closing, has queued passes, or has recorded commands.
+fn drawing(world: &World, graphics: Entity) -> bool {
+    crate::graphics::is_closing(world, graphics)
+        || world.get::<crate::graphics::PassCounts>(graphics).is_some()
+        || world
+            .get::<crate::render::command::CommandBuffer>(graphics)
+            .is_some_and(|buffer| !buffer.commands.is_empty())
 }

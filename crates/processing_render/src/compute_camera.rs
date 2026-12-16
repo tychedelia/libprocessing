@@ -154,7 +154,7 @@ pub(crate) fn queue_work(app: &mut App, work: ComputeWork, access: &crate::acces
     queue(app.world_mut(), work, access);
 }
 
-/// Runs the dispatch `kernel` of `shader` after everything queued so far, in the next update.
+/// Queues a kernel dispatch after the preceding GPU work.
 pub fn queue_kernel(app: &mut App, kernel: KernelDispatch, access: &crate::access::AccessSet) {
     queue(
         app.world_mut(),
@@ -294,7 +294,6 @@ pub fn queue_image_write(
     open_write(world, entity, OpenWrite::Image { target, rect });
 }
 
-/// Turns the open write of `entity` into a copy from what it wrote.
 /// Turns open CPU writes into copies from staging buffers.
 #[derive(SystemParam)]
 struct Staging<'w, 's> {
@@ -396,7 +395,7 @@ fn stage(In(entity): In<Entity>, mut staging: Staging) {
     staging.stage(entity);
 }
 
-/// Stages every open write.
+/// Stages pending CPU writes for GPU submission.
 fn stage_open_writes(mut staging: Staging) {
     let open: Vec<Entity> = staging.open.0.keys().copied().collect();
     for entity in open {

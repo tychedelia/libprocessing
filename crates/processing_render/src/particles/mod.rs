@@ -1,5 +1,3 @@
-//! See `docs/particles.md`.
-
 pub mod algebra;
 pub mod compact;
 mod emit;

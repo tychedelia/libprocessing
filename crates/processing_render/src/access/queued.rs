@@ -3,12 +3,12 @@ use bevy::{platform::collections::HashSet, prelude::*};
 use super::{AccessSet, ResourceId};
 use crate::render::command::{CommandBuffer, Read};
 
-/// What the passes waiting for the next update read and write.
+/// Resources read and written by passes queued for the next update.
 #[derive(Resource, Default)]
 pub struct QueuedAccess {
     reads: HashSet<ResourceId>,
     writes: HashSet<ResourceId>,
-    /// Writes the GPU computes, rather than copies from a CPU copy.
+    /// Writes computed on the GPU rather than copied from a CPU copy.
     gpu_writes: HashSet<ResourceId>,
 }
 
@@ -18,13 +18,13 @@ impl QueuedAccess {
         self.gpu_writes.extend(set.written());
     }
 
-    /// Records work that copies CPU data, which leaves CPU copies current.
+    /// Records a copy of CPU data, which leaves CPU copies current.
     pub fn record_copy(&mut self, set: &AccessSet) {
         self.reads.extend(set.ids());
         self.writes.extend(set.written());
     }
 
-    /// Clears what an update rendered, returning what its work computed on the GPU.
+    /// Clears the rendered update, returning its GPU-computed writes.
     pub fn take_gpu_writes(&mut self) -> HashSet<ResourceId> {
         self.reads.clear();
         self.writes.clear();
@@ -44,7 +44,7 @@ impl QueuedAccess {
     }
 }
 
-/// Records what `graphics`' closed commands and their starting style `carried` read and write.
+/// Records the accesses of a pass of `graphics` with starting style `carried`.
 pub(crate) fn queue_pass(
     world: &mut World,
     graphics: Entity,

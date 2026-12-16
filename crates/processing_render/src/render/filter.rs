@@ -1,5 +1,3 @@
-//! A [`Filter`] wraps a shader as a fullscreen pass.
-
 use std::collections::{BTreeSet, HashMap};
 
 use bevy::{

@@ -1,8 +1,3 @@
-//! A graphics object is the core rendering context in Processing, responsible for managing the
-//! draw state and recording draw commands to be executed each frame.
-//!
-//! In Bevy terms, a graphics object is represented as an entity with a camera component
-//! configured to render to a specific surface (either a window or an offscreen image).
 use bevy::{
     camera::{
         CameraMainTexture, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
@@ -1219,7 +1214,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// A graphics whose texture was written outside a pass, so its output is behind it.
+/// The canvas has changes its output doesn't show yet.
 #[derive(Component)]
 pub struct NeedsPublish;
 

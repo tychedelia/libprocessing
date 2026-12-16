@@ -1,7 +1,3 @@
-//! An image in Processing is a 2D texture that can be used for rendering.
-//!
-//! It can be created from raw pixel data, loaded from disk, resized, and read back to CPU memory.
-
 use bevy::color::Srgba;
 use bevy::{
     asset::{
@@ -575,7 +571,7 @@ pub struct Finishing<'w, 's> {
 }
 
 impl Finishing<'_, '_> {
-    /// Whether `entity` has finished loading, failing it if its source can't be used.
+    /// Completes a pending load when its source is ready, returning whether it finished.
     fn finish(&mut self, entity: Entity) -> ProcessingResult<bool> {
         let Ok((Loading(source), _)) = self.loading.get(entity) else {
             return Ok(true);

@@ -15,7 +15,7 @@ use crate::{
     render::material::UntypedMaterial,
 };
 
-/// What queued or recorded work tracks: a physical resource where there is one, else the entity.
+/// Physical identity used for dependency tracking.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ResourceId {
     Entity(Entity),
@@ -77,7 +77,7 @@ fn disown(world: &mut DeferredWorld, id: ResourceId, entity: Entity) {
     }
 }
 
-/// `entity`, or the members it stands for, each with its identity.
+/// Visits the physical resources of `entity`, or the entity itself when it has none.
 pub(super) fn identity(world: &World, entity: Entity, f: &mut impl FnMut(Entity, ResourceId)) {
     if let Some(image) = world.get::<Image>(entity) {
         f(entity, ResourceId::Image(image.handle.id()));
@@ -108,7 +108,7 @@ pub(super) fn identity(world: &World, entity: Entity, f: &mut impl FnMut(Entity,
     }
 }
 
-/// Something a use reads or writes; `entity` is `None` for a texture no image wraps.
+/// A resolved resource dependency; `entity` is `None` for an asset no wrapper owns.
 #[derive(Clone, Copy, Debug)]
 pub struct Dependency {
     pub entity: Option<Entity>,
@@ -116,7 +116,7 @@ pub struct Dependency {
     pub writes: bool,
 }
 
-/// `entity` itself, without what it binds.
+/// Visits the direct resources of `entity`.
 pub(super) fn members(world: &World, entity: Entity, writes: bool, f: &mut impl FnMut(Dependency)) {
     identity(world, entity, &mut |entity, id| {
         f(Dependency {
@@ -127,7 +127,7 @@ pub(super) fn members(world: &World, entity: Entity, writes: bool, f: &mut impl 
     });
 }
 
-/// Everything a use of `entity` reads and writes.
+/// Visits `entity`, its shader and everything bound to it.
 pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
     members(world, entity, false, f);
     if let Some(shader) = world.get::<MaterialShader>(entity) {

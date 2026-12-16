@@ -356,7 +356,7 @@ impl CpuCopies<'_, '_> {
     }
 }
 
-/// Marks stale the CPU copies of what the update just extracted computes on the GPU.
+/// Invalidates CPU copies of the GPU writes the update just extracted.
 pub(crate) fn invalidate_gpu_writes(
     mut queued: ResMut<crate::access::QueuedAccess>,
     mut copies: CpuCopies,

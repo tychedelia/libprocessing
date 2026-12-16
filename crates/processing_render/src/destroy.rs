@@ -89,7 +89,7 @@ pub fn request(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<(
     }
 }
 
-/// Runs the waiting destroys whose entity nothing uses anymore.
+/// Runs deferred destroys whose entities are no longer in use.
 pub fn run_pending(world: &mut World) {
     let pending: Vec<(Entity, DestroyKind)> = world
         .query::<(Entity, &PendingDestroy)>()

@@ -4,7 +4,7 @@ use processing_core::error::Result;
 use super::{AccessSet, ResourceId, carried, uses};
 use crate::{graphics::SurfaceOwner, render::command::CommandBuffer};
 
-/// Every graphics' recorded commands, kept across calls.
+/// Query over every graphics' recorded commands.
 #[derive(Resource)]
 pub(crate) struct CommandBuffers(QueryState<(Entity, &'static CommandBuffer)>);
 
@@ -14,7 +14,7 @@ impl FromWorld for CommandBuffers {
     }
 }
 
-/// Ids whose recorded users and writers are closed, until recorded dependencies change.
+/// Resources whose recorded users are closed, valid until recorded dependencies change.
 #[derive(Resource, Default)]
 pub(crate) struct ClosedUsers(HashSet<ResourceId>);
 
@@ -24,7 +24,7 @@ impl ClosedUsers {
     }
 }
 
-/// Call when what recorded commands depend on may have changed.
+/// Invalidates `ClosedUsers` after recorded dependencies change.
 pub(crate) fn dependencies_changed(world: &mut World) {
     world.resource_mut::<ClosedUsers>().clear();
 }
@@ -33,7 +33,7 @@ pub(crate) fn forget_closed_users(mut closed: ResMut<ClosedUsers>) {
     closed.clear();
 }
 
-/// Graphics other than `except` whose recorded commands use, or with `writes_only` write, any of `targets`.
+/// Graphics other than `except` whose recorded commands use, or with `writes_only` write, `targets`.
 fn users(
     world: &mut World,
     targets: &HashSet<ResourceId>,
@@ -86,7 +86,7 @@ fn close_all(app: &mut App, graphics: Vec<Entity>) -> Result<()> {
     Ok(())
 }
 
-/// Closes what is recorded to use or render into anything in `set`.
+/// Closes recorded commands that use or render into resources in `set`.
 pub fn close_dependencies(app: &mut App, set: &AccessSet) -> Result<()> {
     let world = app.world();
     let closed = &world.resource::<ClosedUsers>().0;
