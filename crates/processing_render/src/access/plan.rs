@@ -266,6 +266,12 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
     }
     owned.sort();
     owned.dedup();
+    if owned
+        .iter()
+        .any(|&entity| crate::graphics::is_closing(world, entity))
+    {
+        return true;
+    }
     // a graphics still drawing renders into what it owns
     let drawing = owned.iter().any(|&entity| {
         world.get::<crate::graphics::PassCounts>(entity).is_some()

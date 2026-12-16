@@ -1092,27 +1092,47 @@ pub(crate) fn enqueue_camera(world: &mut World, camera: Entity) -> isize {
     order
 }
 
-/// Graphics closing their users before their own pass, which a user drawing them back must not
-/// reopen.
+/// Graphics being closed or published, which nested closes and publishes skip.
 #[derive(Resource, Default)]
 struct Closing(EntityHashSet);
+
+/// Marks `graphics` as closing, false if it already is.
+fn begin_closing(app: &mut App, graphics: Entity) -> bool {
+    app.world_mut()
+        .get_resource_or_insert_with(Closing::default)
+        .0
+        .insert(graphics)
+}
+
+fn end_closing(app: &mut App, graphics: Entity) {
+    app.world_mut()
+        .resource_mut::<Closing>()
+        .0
+        .remove(&graphics);
+}
+
+/// Whether `graphics` is being closed or published.
+pub(crate) fn is_closing(world: &World, graphics: Entity) -> bool {
+    world
+        .get_resource::<Closing>()
+        .is_some_and(|closing| closing.0.contains(&graphics))
+}
 
 /// Turns the commands drawn so far into this graphics' pass, rendered by the next update.
 pub fn close(app: &mut App, entity: Entity) -> Result<()> {
     app.world()
         .get_entity(entity)
         .map_err(|_| ProcessingError::GraphicsNotFound)?;
-    if !app
-        .world_mut()
-        .get_resource_or_insert_with(Closing::default)
-        .0
-        .insert(entity)
-    {
+    if !begin_closing(app, entity) {
         return Ok(());
     }
-    let users = crate::access::close_graphics_users(app, entity);
-    app.world_mut().resource_mut::<Closing>().0.remove(&entity);
-    users?;
+    let result = close_passes(app, entity);
+    end_closing(app, entity);
+    result
+}
+
+fn close_passes(app: &mut App, entity: Entity) -> Result<()> {
+    crate::access::close_graphics_users(app, entity)?;
     upload_dirty(app, entity)?;
     let presents = app.world().entity(entity).contains::<Present>();
     if !has_commands(app, entity) && !presents && !has_patches(app.world(), entity) {
@@ -1164,7 +1184,10 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     publish_read(app, Some(entity), &reads)?;
     make_room(app, entity)?;
     let world = app.world_mut();
-    let presents = world.entity(entity).contains::<Present>();
+    let presents = world
+        .get_entity(entity)
+        .map_err(|_| ProcessingError::GraphicsNotFound)?
+        .contains::<Present>();
     if presents {
         world.entity_mut(entity).remove::<NeedsPublish>();
     }
@@ -1202,21 +1225,32 @@ pub struct NeedsPublish;
 
 /// Queues an empty pass of `graphics` that brings its output up to its texture.
 fn publish(app: &mut App, graphics: Entity) -> Result<()> {
-    if has_commands(app, graphics) {
+    if app.world().get::<NeedsPublish>(graphics).is_none() || has_commands(app, graphics) {
         return Ok(());
     }
-    // removed before recursing so graphics that sample each other publish once
-    app.world_mut()
-        .entity_mut(graphics)
-        .remove::<NeedsPublish>();
-    upload_dirty(app, graphics)?;
-    app.world_mut()
-        .entity_mut(graphics)
-        .remove::<NeedsPublish>();
-    app.world_mut().entity_mut(graphics).insert(Present);
-    let result = process(app, graphics);
-    app.world_mut().entity_mut(graphics).remove::<Present>();
+    if !begin_closing(app, graphics) {
+        return Ok(());
+    }
+    let result = publish_pass(app, graphics);
+    end_closing(app, graphics);
+    if let Ok(mut entity) = app.world_mut().get_entity_mut(graphics) {
+        entity.remove::<Present>();
+        if result.is_err() {
+            entity.insert(NeedsPublish);
+        }
+    }
     result
+}
+
+fn publish_pass(app: &mut App, graphics: Entity) -> Result<()> {
+    upload_dirty(app, graphics)?;
+    let mut entity = app
+        .world_mut()
+        .get_entity_mut(graphics)
+        .map_err(|_| ProcessingError::GraphicsNotFound)?;
+    entity.remove::<NeedsPublish>();
+    entity.insert(Present);
+    process(app, graphics)
 }
 
 /// Publishes the graphics other than `reader` whose output `reads` includes.
