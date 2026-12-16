@@ -1,8 +1,7 @@
 use bevy::prelude::*;
-use processing_core::error::Result;
+use processing_core::error::{ProcessingError, Result};
 
-/// What a destroy tears down.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DestroyKind {
     Surface,
     Graphics,
@@ -14,9 +13,49 @@ pub enum DestroyKind {
     Particles,
 }
 
-/// A destroy waiting for the work that uses its entity to render.
+/// A destroy deferred until no recorded or queued work uses its entity.
 #[derive(Component)]
 pub struct PendingDestroy(DestroyKind);
+
+impl DestroyKind {
+    fn not_found(self) -> ProcessingError {
+        match self {
+            Self::Surface => ProcessingError::SurfaceNotFound,
+            Self::Graphics => ProcessingError::GraphicsNotFound,
+            Self::Image => ProcessingError::ImageNotFound,
+            Self::Light => ProcessingError::LightNotFound,
+            Self::Geometry => ProcessingError::GeometryNotFound,
+            Self::Material => ProcessingError::MaterialNotFound,
+            Self::Buffer => ProcessingError::BufferNotFound,
+            Self::Particles => ProcessingError::ParticlesNotFound,
+        }
+    }
+
+    fn matches(self, entity: EntityRef) -> bool {
+        match self {
+            Self::Surface => entity.contains::<crate::surface::Surface>(),
+            Self::Graphics => entity.contains::<crate::graphics::Graphics>(),
+            Self::Image => entity.contains::<crate::image::Image>(),
+            Self::Light => entity.contains::<crate::light::ProcessingLight>(),
+            Self::Geometry => entity.contains::<crate::geometry::Geometry>(),
+            Self::Material => entity.contains::<crate::render::material::UntypedMaterial>(),
+            Self::Buffer => entity.contains::<crate::compute::Buffer>(),
+            Self::Particles => entity.contains::<crate::particles::Particles>(),
+        }
+    }
+}
+
+/// The destroy `entity` gets for `kind`: an image that is also a surface is destroyed as a surface.
+fn canonical(world: &World, entity: Entity, kind: DestroyKind) -> Result<DestroyKind> {
+    let entity = world.get_entity(entity).map_err(|_| kind.not_found())?;
+    if !kind.matches(entity) {
+        return Err(kind.not_found());
+    }
+    if kind == DestroyKind::Image && DestroyKind::Surface.matches(entity) {
+        return Ok(DestroyKind::Surface);
+    }
+    Ok(kind)
+}
 
 fn run(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
     match kind {
@@ -34,11 +73,16 @@ fn run(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
 
 /// Destroys `entity` now, or once no recorded or queued work uses it.
 pub fn request(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
+    let kind = canonical(world, entity, kind)?;
+    if let Some(PendingDestroy(pending)) = world.get::<PendingDestroy>(entity) {
+        return if *pending == kind {
+            Ok(())
+        } else {
+            Err(kind.not_found())
+        };
+    }
     if crate::access::in_use(world, entity) {
-        let mut entity = world.entity_mut(entity);
-        if !entity.contains::<PendingDestroy>() {
-            entity.insert(PendingDestroy(kind));
-        }
+        world.entity_mut(entity).insert(PendingDestroy(kind));
         Ok(())
     } else {
         run(world, entity, kind)
@@ -69,7 +113,8 @@ mod tests {
     use super::*;
     use crate::{
         access::QueuedAccess,
-        render::command::{CommandBuffer, DrawCommand},
+        light::{LightOf, ProcessingLight},
+        render::command::{CommandBuffer, DrawCommand, LightKind},
     };
 
     #[derive(Component)]
@@ -81,6 +126,25 @@ mod tests {
         world.init_resource::<crate::access::CommandBuffers>();
         world.init_resource::<crate::access::ClosedUsers>();
         world
+    }
+
+    fn light(world: &mut World) -> Entity {
+        let owner = world.spawn_empty().id();
+        world
+            .spawn((
+                ProcessingLight(LightKind::Directional {
+                    color: Color::WHITE,
+                    illuminance: 1.0,
+                }),
+                LightOf(owner),
+            ))
+            .id()
+    }
+
+    fn drawing(world: &mut World, entity: Entity) -> Entity {
+        let mut buffer = CommandBuffer::new();
+        buffer.push(DrawCommand::Geometry(entity));
+        world.spawn(buffer).id()
     }
 
     #[test]
@@ -95,9 +159,7 @@ mod tests {
     fn recorded_commands_use_what_they_refer_to() {
         let mut world = world();
         let thing = world.spawn(Thing).id();
-        let mut buffer = CommandBuffer::new();
-        buffer.push(DrawCommand::Geometry(thing));
-        let graphics = world.spawn(buffer).id();
+        let graphics = drawing(&mut world, thing);
         assert!(crate::access::in_use(&mut world, thing));
 
         world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
@@ -105,30 +167,46 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_destroy_waits_then_runs() {
-        let mut world = world();
-        let thing = world.spawn(Thing).id();
-        let mut buffer = CommandBuffer::new();
-        buffer.push(DrawCommand::Geometry(thing));
-        let graphics = world.spawn(buffer).id();
-
-        request(&mut world, thing, DestroyKind::Buffer).unwrap();
-        run_pending(&mut world);
-        assert!(world.get_entity(thing).is_ok());
-
-        world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
-        run_pending(&mut world);
-        assert!(world.get_entity(thing).is_err());
-    }
-
-    #[test]
     fn unrelated_commands_do_not_use_an_entity() {
         let mut world = world();
         let other = world.spawn(Thing).id();
-        let mut buffer = CommandBuffer::new();
-        buffer.push(DrawCommand::Geometry(other));
-        world.spawn(buffer);
+        drawing(&mut world, other);
         let thing = world.spawn(Thing).id();
         assert!(!crate::access::in_use(&mut world, thing));
+    }
+
+    #[test]
+    fn a_pending_destroy_waits_then_runs() {
+        let mut world = world();
+        let light = light(&mut world);
+        let graphics = drawing(&mut world, light);
+
+        request(&mut world, light, DestroyKind::Light).unwrap();
+        run_pending(&mut world);
+        assert!(world.get_entity(light).is_ok());
+
+        world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
+        run_pending(&mut world);
+        assert!(world.get_entity(light).is_err());
+    }
+
+    #[test]
+    fn a_destroy_of_the_wrong_kind_is_rejected() {
+        let mut world = world();
+        let light = light(&mut world);
+        drawing(&mut world, light);
+
+        assert!(request(&mut world, light, DestroyKind::Buffer).is_err());
+        request(&mut world, light, DestroyKind::Light).unwrap();
+        assert!(request(&mut world, light, DestroyKind::Light).is_ok());
+        assert!(world.get::<PendingDestroy>(light).is_some());
+    }
+
+    #[test]
+    fn a_destroy_of_a_missing_entity_is_rejected() {
+        let mut world = world();
+        let light = light(&mut world);
+        world.despawn(light);
+        assert!(request(&mut world, light, DestroyKind::Light).is_err());
     }
 }

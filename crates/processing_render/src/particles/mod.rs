@@ -491,19 +491,26 @@ pub fn destroy(
     let p = particles
         .get(entity)
         .map_err(|_| ProcessingError::ParticlesNotFound)?;
-    for &buffer_entity in p.buffers.values() {
-        commands.entity(buffer_entity).despawn();
-    }
-    for entity in p.draws.entities().chain(p.raster_draws.entities()) {
-        commands.entity(entity).despawn();
-    }
-    if let Some(connectivity) = p.connectivity {
-        commands.entity(connectivity.index_buffer).despawn();
-        commands.entity(connectivity.indirect_buffer).despawn();
-    }
-    if let Some(lists) = p.neighbor_lists {
-        commands.entity(lists.neighbors).despawn();
-        commands.entity(lists.count).despawn();
+    let connectivity = p
+        .connectivity
+        .map(|c| [c.index_buffer, c.indirect_buffer])
+        .into_iter()
+        .flatten();
+    let lists = p
+        .neighbor_lists
+        .map(|l| [l.neighbors, l.count])
+        .into_iter()
+        .flatten();
+    for owned in p
+        .buffers
+        .values()
+        .copied()
+        .chain(p.draws.entities())
+        .chain(p.raster_draws.entities())
+        .chain(connectivity)
+        .chain(lists)
+    {
+        commands.entity(owned).try_despawn();
     }
     commands.entity(entity).despawn();
     Ok(())
