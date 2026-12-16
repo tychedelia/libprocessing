@@ -33,7 +33,6 @@ impl Plugin for InputPlugin {
             .init_resource::<LastMouseButton>()
             .init_resource::<InputFlushing>()
             .configure_sets(First, TimeSystems.run_if(not(flushing)))
-            // only `input_flush` advances input, so updates pumped mid-frame keep its edges
             .configure_sets(PreUpdate, InputSystems.run_if(flushing))
             .add_systems(
                 PreUpdate,

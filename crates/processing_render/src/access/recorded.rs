@@ -4,7 +4,6 @@ use processing_core::error::Result;
 use super::{AccessSet, ResourceId, carried, uses};
 use crate::{graphics::SurfaceOwner, render::command::CommandBuffer};
 
-/// Query over every graphics' recorded commands.
 #[derive(Resource)]
 pub(crate) struct CommandBuffers(QueryState<(Entity, &'static CommandBuffer)>);
 
@@ -24,7 +23,6 @@ impl ClosedUsers {
     }
 }
 
-/// Invalidates `ClosedUsers` after recorded dependencies change.
 pub(crate) fn dependencies_changed(world: &mut World) {
     world.resource_mut::<ClosedUsers>().clear();
 }
@@ -33,7 +31,6 @@ pub(crate) fn forget_closed_users(mut closed: ResMut<ClosedUsers>) {
     closed.clear();
 }
 
-/// Graphics other than `except` whose recorded commands touch `targets`, or only write them.
 fn users(
     world: &mut World,
     targets: &HashSet<ResourceId>,
@@ -86,7 +83,6 @@ fn close_all(app: &mut App, graphics: Vec<Entity>) -> Result<()> {
     Ok(())
 }
 
-/// Closes recorded commands that use or render into resources in `set`.
 pub fn close_dependencies(app: &mut App, set: &AccessSet) -> Result<()> {
     let world = app.world();
     let closed = &world.resource::<ClosedUsers>().0;
@@ -110,20 +106,17 @@ pub fn close_dependencies(app: &mut App, set: &AccessSet) -> Result<()> {
     Ok(())
 }
 
-/// Closes the recorded commands of every graphics that write anything in `set` through a material.
 pub(crate) fn close_writers(app: &mut App, set: &AccessSet) -> Result<()> {
     let targets = set.ids().collect();
     let writers = users(app.world_mut(), &targets, None, true);
     close_all(app, writers)
 }
 
-/// Whether recorded commands of any graphics refer to anything in `set`.
 pub(crate) fn recorded(world: &mut World, set: &AccessSet) -> bool {
     let targets = set.ids().collect();
     !users(world, &targets, None, false).is_empty()
 }
 
-/// `graphics` and its output.
 fn graphics_ids(world: &World, graphics: Entity) -> Vec<ResourceId> {
     let mut set = AccessSet::default();
     set.canvas(graphics);
@@ -131,14 +124,12 @@ fn graphics_ids(world: &World, graphics: Entity) -> Vec<ResourceId> {
     set.ids().collect()
 }
 
-/// Closes the recorded commands of every other graphics that draw `graphics` as an image.
 pub fn close_graphics_users(app: &mut App, graphics: Entity) -> Result<()> {
     let targets = graphics_ids(app.world(), graphics).into_iter().collect();
     let users = users(app.world_mut(), &targets, Some(graphics), false);
     close_all(app, users)
 }
 
-/// Closes recorded draws of other graphics that sample `graphics` or its output.
 pub(crate) fn close_readers(app: &mut App, graphics: Entity) -> Result<()> {
     let closed = &app.world().resource::<ClosedUsers>().0;
     let pending: HashSet<ResourceId> = graphics_ids(app.world(), graphics)

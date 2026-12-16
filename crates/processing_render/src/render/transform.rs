@@ -68,7 +68,6 @@ impl TransformStack {
             DrawCommand::ApplyMatrix(m) => self.apply(m),
             DrawCommand::Translate(v) => self.apply(Affine3A::from_translation(v)),
             DrawCommand::Rotate { angle, axis } => {
-                // a zero axis has no rotation
                 if let Some(axis) = axis.try_normalize() {
                     self.apply(Affine3A::from_axis_angle(axis, angle));
                 }

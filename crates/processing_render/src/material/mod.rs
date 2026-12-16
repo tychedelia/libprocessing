@@ -51,7 +51,7 @@ impl Plugin for ProcessingMaterialPlugin {
 #[derive(Resource)]
 pub struct DefaultMaterial(pub Entity);
 
-/// Gives material `entity` its own copy of its asset, leaving the old one to the work that reads it.
+/// Copies a material asset before editing.
 pub(crate) fn snapshot(world: &mut World, entity: Entity) -> error::Result<()> {
     let untyped = world
         .get::<MaterialHandle>(entity)
@@ -91,7 +91,7 @@ pub fn create_pbr(
             ..default()
         },
     });
-    commands.spawn((MaterialHandle(handle.untyped()),)).id()
+    commands.spawn(MaterialHandle(handle.untyped())).id()
 }
 
 pub fn set_property(

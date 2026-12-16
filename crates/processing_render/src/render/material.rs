@@ -8,12 +8,12 @@ use std::ops::Deref;
 use crate::material::ProcessingMaterial;
 use crate::material::custom::{CustomMaterial, CustomMaterial3d};
 
-/// The asset of a material a sketch creates and edits.
+/// Sketch material asset.
 #[derive(Component, Deref)]
 #[require(crate::access::ShaderBindings)]
 pub struct MaterialHandle(pub UntypedHandle);
 
-/// The material a draw entity renders with, synced into its typed material component.
+/// Material assigned to a draw.
 #[derive(Component, Deref)]
 pub struct UntypedMaterial(pub UntypedHandle);
 

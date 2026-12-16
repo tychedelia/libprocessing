@@ -103,7 +103,6 @@ impl Buffer {
             else {
                 return Ok(PyList::empty(py).into());
             };
-            // one read of the span the slice covers
             let bytes = buffer_read_element(
                 self.entity,
                 first as u64 * elem_size,

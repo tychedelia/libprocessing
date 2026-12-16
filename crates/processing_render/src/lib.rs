@@ -145,7 +145,7 @@ impl Plugin for ProcessingRenderPlugin {
                 (
                     compute::invalidate_gpu_writes,
                     render::despawn_retired,
-                    destroy::run_pending,
+                    destroy::destroy_pending,
                 )
                     .chain(),
             )
@@ -2913,7 +2913,6 @@ fn buffer_write_range(
             access::Plan::Pump => graphics::pump(app),
             access::Plan::Ordered => {
                 let after_gpu_writes = access::computed(app.world(), &set);
-                // writes made before the queued work used the buffer belong ahead of it
                 compute::upload_pending(app, Some(&[entity]));
                 let mut buffer = app
                     .world_mut()
@@ -3081,7 +3080,6 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
         if queued {
             compute_camera::queue_kernel(app, kernel, &set);
         } else {
-            // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;
             compute::upload_pending(app, None);
             app.sub_app_mut(bevy::render::RenderApp)
@@ -3399,7 +3397,6 @@ fn text_query_state(
     }
     let params = render::primitive::text::OwnedTextParams::from_style(&style, max_w, max_h);
     let text_cx = world.resource::<text::font::TextContext>().clone();
-    // an empty buffer's style is the render state's, which a new frame resets
     if end > 0
         && let Some(mut buffer) = app
             .world_mut()

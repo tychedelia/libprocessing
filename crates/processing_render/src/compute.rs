@@ -26,6 +26,7 @@ use bevy_naga_reflect::reflect::ParameterCategory;
 
 use crate::geometry::{Attribute, Geometry};
 use crate::material::custom::Shader;
+use crate::{access, graphics, image};
 use processing_core::error::{ProcessingError, Result as ProcessingResult};
 
 pub struct ComputePlugin;
@@ -37,7 +38,7 @@ impl Plugin for ComputePlugin {
                 .init_resource::<UpdateUploads>()
                 .add_systems(
                     bevy::render::ExtractSchedule,
-                    (crate::image::upload_pending, extract_uploads).chain(),
+                    (image::upload_pending, extract_uploads).chain(),
                 )
                 .add_systems(
                     bevy::render::Render,
@@ -50,7 +51,7 @@ impl Plugin for ComputePlugin {
 }
 
 #[derive(Component)]
-#[component(on_insert = crate::access::own_buffer, on_discard = crate::access::disown_buffer)]
+#[component(on_insert = access::own_buffer, on_discard = access::disown_buffer)]
 pub struct Buffer {
     pub handle: Handle<ShaderBuffer>,
     pub readback_buffer: WgpuBuffer,
@@ -64,8 +65,7 @@ pub struct Buffer {
 #[derive(Resource, Default)]
 pub(crate) struct PendingUploads(bevy::ecs::entity::EntityHashSet);
 
-/// Writes `data` at `offset` into buffer `entity`'s current CPU copy, to reach the GPU at the next
-/// `upload_pending`.
+/// Updates the CPU copy and marks the written range dirty.
 pub(crate) fn write_cpu(
     world: &mut World,
     entity: Entity,
@@ -322,15 +322,15 @@ pub fn read_buffer_gpu(
 /// The CPU copies of buffers and images, by the asset they mirror.
 #[derive(SystemParam)]
 pub struct CpuCopies<'w, 's> {
-    owners: Res<'w, crate::access::AssetOwners>,
+    owners: Res<'w, access::AssetOwners>,
     buffers: Query<'w, 's, &'static mut Buffer>,
-    images: Query<'w, 's, &'static mut crate::image::Image>,
+    images: Query<'w, 's, &'static mut image::Image>,
 }
 
 impl CpuCopies<'_, '_> {
     /// Marks the CPU copies of the buffers and images in `written` as stale.
-    fn invalidate(&mut self, written: impl IntoIterator<Item = crate::access::ResourceId>) {
-        use crate::access::ResourceId;
+    fn invalidate(&mut self, written: impl IntoIterator<Item = access::ResourceId>) {
+        use access::ResourceId;
         for id in written {
             let Some(owner) = self.owners.get(&id) else {
                 continue;
@@ -345,9 +345,9 @@ impl CpuCopies<'_, '_> {
                 }
                 ResourceId::Image(_) => {
                     if let Ok(mut image) = self.images.get_mut(owner)
-                        && image.coherence != crate::image::Coherence::GpuAhead
+                        && image.coherence != image::Coherence::GpuAhead
                     {
-                        image.coherence = crate::image::Coherence::GpuAhead;
+                        image.coherence = image::Coherence::GpuAhead;
                     }
                 }
                 _ => {}
@@ -358,14 +358,14 @@ impl CpuCopies<'_, '_> {
 
 /// Invalidates CPU copies of the GPU writes the update just extracted.
 pub(crate) fn invalidate_gpu_writes(
-    mut queued: ResMut<crate::access::QueuedAccess>,
+    mut queued: ResMut<access::QueuedAccess>,
     mut copies: CpuCopies,
 ) {
     copies.invalidate(queued.take_gpu_writes());
 }
 
 /// Marks the CPU copies of the buffers and images in `written` as stale.
-pub fn invalidate(In(written): In<Vec<crate::access::ResourceId>>, mut copies: CpuCopies) {
+pub fn invalidate(In(written): In<Vec<access::ResourceId>>, mut copies: CpuCopies) {
     copies.invalidate(written);
 }
 
@@ -392,7 +392,7 @@ pub enum ResolvedMeshBinding {
 }
 
 #[derive(Component)]
-#[require(crate::access::ShaderBindings)]
+#[require(access::ShaderBindings)]
 pub struct Compute {
     pub shader: DynamicShader,
     pub entry_point: String,
@@ -495,7 +495,7 @@ pub fn create_compute(app: &mut App, shader_entity: Entity) -> ProcessingResult<
 
     const MAX_WAIT: u32 = 64;
     for _ in 0..MAX_WAIT {
-        crate::graphics::pump(app);
+        graphics::pump(app);
         let done = app
             .sub_app_mut(RenderApp)
             .world_mut()
@@ -595,7 +595,6 @@ impl KernelParams<'_> {
                 ResolvedMeshBinding::Attribute { mesh, .. }
                 | ResolvedMeshBinding::Index { mesh } => mesh.id(),
             };
-            // a mesh just made, like a copy taken on edit, reaches the GPU in the next update
             if self.render_meshes.get(mesh).is_none() {
                 return Err(ProcessingError::ResourceNotReady(name.clone()));
             }

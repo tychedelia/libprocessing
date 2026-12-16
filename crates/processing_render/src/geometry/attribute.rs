@@ -180,7 +180,6 @@ pub struct Attribute {
 }
 
 impl Attribute {
-    /// An attribute whose name lives as long as the app, as attributes are interned.
     pub fn new(name: impl Into<String>, format: AttributeFormat) -> Self {
         let name: &'static str = Box::leak(name.into().into_boxed_str());
         let id = hash_attr_name(name);
@@ -382,7 +381,7 @@ pub fn find(
     })
 }
 
-/// Validates an interned attribute handle; attributes live as long as the app.
+/// Validates an attribute handle; attributes are interned for the app's lifetime.
 pub fn destroy(In(entity): In<Entity>, attributes: Query<&Attribute>) -> Result<()> {
     attributes
         .get(entity)

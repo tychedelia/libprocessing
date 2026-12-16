@@ -43,7 +43,7 @@ impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderLayersManager>()
             .add_plugins(ExtractComponentPlugin::<GraphicsView>::default())
-            .add_plugins(ExtractComponentPlugin::<CanvasPatches>::default())
+            .add_plugins(ExtractComponentPlugin::<GraphicsPatches>::default())
             .add_systems(
                 PostUpdate,
                 (
@@ -58,7 +58,7 @@ impl Plugin for GraphicsPlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 bevy::core_pipeline::Core3d,
-                apply_canvas_patches
+                apply_graphics_patches
                     .before(crate::image::blit_background)
                     .before(bevy::core_pipeline::Core3dSystems::Prepass)
                     .before(bevy::post_process::msaa_writeback::msaa_writeback),
@@ -67,17 +67,16 @@ impl Plugin for GraphicsPlugin {
     }
 }
 
-/// Pixels written to a canvas while its passes were queued, applied when this segment's pass
-/// starts.
+/// Pending pixel writes applied at the start of a segment's pass.
 #[derive(Component, Clone, Default, ExtractComponent)]
 #[extract_app(RenderApp)]
-pub struct CanvasPatches {
+pub struct GraphicsPatches {
     patches: Vec<(URect, Vec<u8>)>,
     px_size: u32,
 }
 
-fn apply_canvas_patches(
-    view: bevy::render::renderer::ViewQuery<(&ViewTarget, &CanvasPatches)>,
+fn apply_graphics_patches(
+    view: bevy::render::renderer::ViewQuery<(&ViewTarget, &GraphicsPatches)>,
     render_device: Res<RenderDevice>,
     mut render_context: bevy::render::renderer::RenderContext,
 ) {
@@ -944,7 +943,6 @@ pub fn destroy(
 }
 
 pub fn begin_draw(app: &mut App, entity: Entity) -> Result<()> {
-    // the queued passes still use this frame's lights
     if is_queued(app, entity) {
         crate::render::retire_draw_transients(app.world_mut(), entity);
     }
@@ -990,7 +988,6 @@ pub fn current_matrix(world: &mut World, entity: Entity) -> Result<bevy::math::A
     }
     let end = buffer.commands.len();
     let current = transform.current();
-    // an empty buffer's matrix is the render state's, which a new frame resets
     if end > 0 {
         buffer.recorded_transform = Some((end, transform));
     }
@@ -1088,14 +1085,13 @@ pub(crate) fn enqueue_camera(world: &mut World, camera: Entity) -> isize {
     order
 }
 
-/// How far a graphics has got through closing or publishing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     ClosingUsers,
     Processing,
 }
 
-/// Graphics being closed or published; nested closes skip them, nested publishes skip them once processing.
+/// Graphics currently closing or publishing.
 #[derive(Resource, Default)]
 struct Closing(EntityHashMap<Phase>);
 
@@ -1150,7 +1146,7 @@ fn close_passes(app: &mut App, entity: Entity) -> Result<()> {
         graphics.pixels = None;
     }
     loop {
-        process(app, entity)?;
+        close_segment(app, entity)?;
         if !has_commands(app, entity) {
             return Ok(());
         }
@@ -1177,7 +1173,7 @@ fn make_room(app: &mut App, graphics: Entity) -> Result<()> {
     Ok(())
 }
 
-fn process(app: &mut App, entity: Entity) -> Result<()> {
+fn close_segment(app: &mut App, entity: Entity) -> Result<()> {
     let world = app.world();
     let mut reads = crate::access::AccessSet::default();
     if let Some(buffer) = world.get::<crate::render::command::CommandBuffer>(entity) {
@@ -1224,7 +1220,7 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// The canvas has changes its output doesn't show yet.
+/// The graphics' output is behind its texture.
 #[derive(Component)]
 pub struct NeedsPublish;
 
@@ -1233,7 +1229,6 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
     if app.world().get::<NeedsPublish>(graphics).is_none() || has_commands(app, graphics) {
         return Ok(());
     }
-    // a reader closed while `graphics` closes its users still needs its finished edits
     let outer = phase(app, graphics);
     if outer == Some(Phase::Processing) {
         return Ok(());
@@ -1258,7 +1253,7 @@ fn publish_pass(app: &mut App, graphics: Entity) -> Result<()> {
         .map_err(|_| ProcessingError::GraphicsNotFound)?;
     entity.remove::<NeedsPublish>();
     entity.insert(Present);
-    process(app, graphics)
+    close_segment(app, graphics)
 }
 
 /// Publishes the graphics other than `reader` whose output `reads` includes.
@@ -1370,7 +1365,7 @@ fn segment(world: &mut World, graphics: Entity, index: usize) -> Entity {
         crate::render::pool::DrawPool::default(),
         crate::render::pool::BatchPool::default(),
         crate::image::BackgroundBlit::default(),
-        CanvasPatches::default(),
+        GraphicsPatches::default(),
     ));
     if let Some(main_texture) = main_texture {
         segment.insert(CameraMainTexture(main_texture));
@@ -1426,7 +1421,6 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
         return Ok(());
     }
     let (size, format) = (graphics.size, graphics.texture_format);
-    // a queue write lands before every pass still queued, so the next pass applies them instead
     if crate::access::write(app, entity, false)? != crate::access::Plan::Now {
         return Ok(());
     }
@@ -1471,7 +1465,7 @@ fn has_patches(world: &World, graphics: Entity) -> bool {
 }
 
 /// Takes the pixels written to `graphics` and not uploaded, for its next pass to apply.
-fn take_patches(world: &mut World, graphics: Entity) -> Result<CanvasPatches> {
+fn take_patches(world: &mut World, graphics: Entity) -> Result<GraphicsPatches> {
     let mut g = world
         .get_mut::<Graphics>(graphics)
         .ok_or(ProcessingError::GraphicsNotFound)?;
@@ -1489,7 +1483,7 @@ fn take_patches(world: &mut World, graphics: Entity) -> Result<CanvasPatches> {
         }
         patches.push((rect, bytes));
     }
-    Ok(CanvasPatches { patches, px_size })
+    Ok(GraphicsPatches { patches, px_size })
 }
 
 /// The output of `graphics` no longer shows its canvas.
@@ -1782,7 +1776,6 @@ pub fn present(app: &mut App, entity: Entity) -> Result<()> {
     let result = close(app, entity);
     graphics_mut!(app, entity).remove::<Present>();
     result?;
-    // a window presents the frame, so its queued passes render now
     if matches!(
         app.world().get::<RenderTarget>(entity),
         Some(RenderTarget::Window(_))

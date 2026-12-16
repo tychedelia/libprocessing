@@ -18,13 +18,11 @@ impl QueuedAccess {
         self.gpu_writes.extend(set.written());
     }
 
-    /// Records a copy of CPU data, which leaves CPU copies current.
     pub fn record_copy(&mut self, set: &AccessSet) {
         self.reads.extend(set.ids());
         self.writes.extend(set.written());
     }
 
-    /// Clears the rendered update, returning its GPU-computed writes.
     pub fn take_gpu_writes(&mut self) -> HashSet<ResourceId> {
         self.reads.clear();
         self.writes.clear();

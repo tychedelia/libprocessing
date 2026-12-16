@@ -330,8 +330,7 @@ pub fn material(
             base: standard,
             extension: ProcessingMaterial::default(),
         });
-    let entity = world.spawn((MaterialHandle(handle.untyped()),)).id();
-    Ok(entity)
+    Ok(world.spawn(MaterialHandle(handle.untyped())).id())
 }
 
 pub fn mesh_names(In(gltf_entity): In<Entity>, world: &mut World) -> Result<Vec<String>> {

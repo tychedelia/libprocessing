@@ -845,10 +845,9 @@ pub fn create_custom(
         instance_fill: true,
     };
     let handle = custom_materials.add(material);
-    Ok(commands.spawn((MaterialHandle(handle.untyped()),)).id())
+    Ok(commands.spawn(MaterialHandle(handle.untyped())).id())
 }
 
-/// Where a uniform value goes: a parameter, or a field of a struct parameter.
 pub(crate) struct FieldPath {
     param: String,
     field: Option<String>,
@@ -860,7 +859,7 @@ impl FieldPath {
     }
 }
 
-/// Finds the field `name` sets; `struct.field` names a struct explicitly.
+/// `name` is a parameter field, or `struct.field`.
 pub(crate) fn field_path(shader: &mut DynamicShader, name: &str) -> Result<FieldPath> {
     if shader.field_mut(name).is_some() {
         return Ok(FieldPath {
@@ -909,7 +908,6 @@ pub(crate) fn field_at<'a>(
     }
 }
 
-/// `value` as the type of the field at `path`, or an error if it can't be one.
 pub(crate) fn checked_value(
     shader: &mut DynamicShader,
     path: &FieldPath,

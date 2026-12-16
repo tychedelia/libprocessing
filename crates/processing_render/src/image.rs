@@ -23,6 +23,7 @@ use bevy::{
 };
 use half::f16;
 
+use crate::{access, compute_camera, graphics};
 use processing_core::config::Config;
 use processing_core::error::{ProcessingError, Result as ProcessingResult};
 
@@ -73,7 +74,6 @@ pub(crate) fn blit_background(
     let encoder = render_context.command_encoder();
     let dst: &wgpu::TextureView = target.main_texture_view();
     clear_view(encoder, dst);
-    // an image still loading leaves the clear alone
     if let Some(src) = gpu_images.get(handle) {
         cache.copy(
             device,
@@ -175,10 +175,7 @@ pub fn blit(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     gpu_images: Res<RenderAssets<GpuImage>>,
-    view_targets: Query<(
-        &crate::graphics::GraphicsView,
-        &bevy::render::view::ViewTarget,
-    )>,
+    view_targets: Query<(&graphics::GraphicsView, &bevy::render::view::ViewTarget)>,
     mut cache: ResMut<BlitterCache>,
 ) -> ProcessingResult<()> {
     let dst = gpu_images
@@ -194,11 +191,9 @@ pub fn blit(
                 .ok_or(ProcessingError::ImageNotFound)?;
             (&src.texture_view, src.texture_descriptor.format)
         }
-        BlitSource::Graphics(entity) => {
-            crate::graphics::find_view_target(view_targets.iter(), *entity)
-                .map(|vt| (&**vt.main_texture_view(), vt.main_texture_format()))
-                .ok_or(ProcessingError::GraphicsNotFound)?
-        }
+        BlitSource::Graphics(entity) => graphics::find_view_target(view_targets.iter(), *entity)
+            .map(|vt| (&**vt.main_texture_view(), vt.main_texture_format()))
+            .ok_or(ProcessingError::GraphicsNotFound)?,
     };
 
     let device = render_device.wgpu_device();
@@ -228,7 +223,7 @@ pub struct LinkedImage(pub Entity);
 pub struct LinkedImageTarget(Entity);
 
 #[derive(Component)]
-#[component(on_insert = crate::access::own_image, on_discard = crate::access::disown_image)]
+#[component(on_insert = access::own_image, on_discard = access::disown_image)]
 pub struct Image {
     pub handle: Handle<bevy::image::Image>,
     readback_buffer: Buffer,
@@ -335,7 +330,7 @@ pub fn create(
         .id()
 }
 
-/// Path-loaded images kept for an update, so loads of one path in a frame read it once.
+/// Image sources cached for one update.
 #[derive(Resource, Default)]
 pub struct RecentSources(Vec<Handle<bevy::image::Image>>);
 
@@ -500,7 +495,7 @@ pub fn load(
     }
 }
 
-/// An image whose file is still being read into its source; it has no size until then
+/// An image whose source is still loading.
 #[derive(Component)]
 pub struct Loading(Handle<bevy::image::Image>);
 
@@ -571,7 +566,7 @@ pub struct Finishing<'w, 's> {
 }
 
 impl Finishing<'_, '_> {
-    /// Completes a pending load when its source is ready, returning whether it finished.
+    /// Whether the load finished, completing it if the source is ready.
     fn finish(&mut self, entity: Entity) -> ProcessingResult<bool> {
         let Ok((Loading(source), _)) = self.loading.get(entity) else {
             return Ok(true);
@@ -749,7 +744,7 @@ pub fn resize(app: &mut App, entity: Entity, new_size: Extent3d) -> ProcessingRe
     }
 
     // re-prepares the asset's texture at the new size, then the result lands in it
-    crate::graphics::pump(app);
+    graphics::pump(app);
     let dst = gpu_image(app, entity)?;
     if dst.texture_descriptor.size != new_size {
         return Err(ProcessingError::ImageNotFound);
@@ -1235,21 +1230,20 @@ pub fn before_cpu_write(app: &mut App, entity: Entity) -> ProcessingResult<bool>
         .resource::<RenderAssets<GpuImage>>()
         .get(&handle)
         .is_some();
-    match crate::access::write(app, entity, prepared)? {
-        crate::access::Plan::Now => Ok(false),
-        crate::access::Plan::Pump => {
-            crate::graphics::pump(app);
+    match access::write(app, entity, prepared)? {
+        access::Plan::Now => Ok(false),
+        access::Plan::Pump => {
+            graphics::pump(app);
             Ok(false)
         }
-        crate::access::Plan::Ordered => {
-            // writes made before the queued work used the image belong ahead of it
+        access::Plan::Ordered => {
             sync_gpu(app, entity)?;
             Ok(true)
         }
     }
 }
 
-/// Sends an image's pending CPU writes to the GPU after everything queued so far.
+/// Queues an image's pending CPU writes after the preceding GPU work.
 pub fn queue_cpu_writes(app: &mut App, entity: Entity) -> ProcessingResult<()> {
     let p_image = app
         .world()
@@ -1259,7 +1253,7 @@ pub fn queue_cpu_writes(app: &mut App, entity: Entity) -> ProcessingResult<()> {
         return Ok(());
     };
     let handle = p_image.handle.clone();
-    crate::compute_camera::queue_image_write(app, entity, handle, rect);
+    compute_camera::queue_image_write(app, entity, handle, rect);
     app.world_mut()
         .get_mut::<Image>(entity)
         .ok_or(ProcessingError::ImageNotFound)?
@@ -1279,10 +1273,10 @@ fn cpu_current(world: &World, entity: Entity) -> bool {
             .is_some_and(|image| image.data.is_some())
 }
 
-/// Reads GPU-written pixels back into the CPU copy, so CPU reads and writes see them
+/// Reads GPU-written pixels back into the CPU copy.
 pub fn sync_cpu(app: &mut App, entity: Entity) -> ProcessingResult<()> {
-    if crate::access::read(app, entity, |world| cpu_current(world, entity))? {
-        crate::graphics::pump(app);
+    if access::read(app, entity, |world| cpu_current(world, entity))? {
+        graphics::pump(app);
     }
     if cpu_current(app.world(), entity) {
         return Ok(());
@@ -1304,9 +1298,9 @@ pub fn gpu_wrote(app: &mut App, entity: Entity) -> ProcessingResult<()> {
 
 /// The texture for a GPU reader outside the queue, after queued writers render and CPU writes upload
 pub fn texture_for_read(app: &mut App, entity: Entity) -> ProcessingResult<Texture> {
-    let set = crate::access::AccessSet::reading(app.world(), entity);
-    if crate::access::plan(app, &set, false)? == crate::access::Plan::Pump {
-        crate::graphics::pump(app);
+    let set = access::AccessSet::reading(app.world(), entity);
+    if access::plan(app, &set, false)? == access::Plan::Pump {
+        graphics::pump(app);
     }
     sync_gpu(app, entity)?;
     gpu_texture(app, entity)
@@ -1314,8 +1308,8 @@ pub fn texture_for_read(app: &mut App, entity: Entity) -> ProcessingResult<Textu
 
 /// The texture for a GPU writer outside the queue, after queued users render; the CPU copy goes stale
 pub fn texture_for_write(app: &mut App, entity: Entity) -> ProcessingResult<Texture> {
-    if crate::access::write(app, entity, false)? == crate::access::Plan::Pump {
-        crate::graphics::pump(app);
+    if access::write(app, entity, false)? == access::Plan::Pump {
+        graphics::pump(app);
     }
     let texture = texture_for_read(app, entity)?;
     gpu_wrote(app, entity)?;
@@ -1325,7 +1319,7 @@ pub fn texture_for_write(app: &mut App, entity: Entity) -> ProcessingResult<Text
 fn gpu_texture(app: &mut App, entity: Entity) -> ProcessingResult<Texture> {
     // a new image has no texture until a frame prepares it
     if gpu_image(app, entity).is_err() {
-        crate::graphics::pump(app);
+        graphics::pump(app);
     }
     Ok(gpu_image(app, entity)?.texture.clone())
 }

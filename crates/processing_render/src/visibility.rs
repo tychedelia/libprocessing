@@ -13,7 +13,7 @@ use bevy::{
     utils::Parallel,
 };
 
-/// Visibility bucketed by render layer, so each view tests only the entities on its layers.
+/// Visibility grouped by render layer.
 pub struct LayerVisibilityPlugin;
 
 impl Plugin for LayerVisibilityPlugin {
@@ -36,7 +36,6 @@ impl Plugin for LayerVisibilityPlugin {
                 )
             })
             .expect("bevy's visibility system is registered in PostUpdate");
-        // GPU clustering gives every view every light, whatever its render layers
         if let Some(mut settings) = app
             .world_mut()
             .get_resource_mut::<bevy::light::cluster::GlobalClusterSettings>()

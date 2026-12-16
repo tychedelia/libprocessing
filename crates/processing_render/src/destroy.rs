@@ -45,7 +45,6 @@ impl DestroyKind {
     }
 }
 
-/// The canonical destroy kind for `entity`, which must have the role `kind` names.
 fn canonical(world: &World, entity: Entity, kind: DestroyKind) -> Result<DestroyKind> {
     let entity = world.get_entity(entity).map_err(|_| kind.not_found())?;
     if !kind.matches(entity) {
@@ -57,7 +56,7 @@ fn canonical(world: &World, entity: Entity, kind: DestroyKind) -> Result<Destroy
     Ok(kind)
 }
 
-fn run(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
+fn destroy_now(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
     match kind {
         DestroyKind::Surface => world.run_system_cached_with(crate::surface::destroy, entity),
         DestroyKind::Graphics => world.run_system_cached_with(crate::graphics::destroy, entity),
@@ -71,7 +70,6 @@ fn run(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
     .unwrap()
 }
 
-/// Destroys `entity` now, or once no recorded or queued work uses it.
 pub fn request(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
     let kind = canonical(world, entity, kind)?;
     if let Some(PendingDestroy(pending)) = world.get::<PendingDestroy>(entity) {
@@ -85,12 +83,11 @@ pub fn request(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<(
         world.entity_mut(entity).insert(PendingDestroy(kind));
         Ok(())
     } else {
-        run(world, entity, kind)
+        destroy_now(world, entity, kind)
     }
 }
 
-/// Runs deferred destroys whose entities are no longer in use.
-pub fn run_pending(world: &mut World) {
+pub fn destroy_pending(world: &mut World) {
     let pending: Vec<(Entity, DestroyKind)> = world
         .query::<(Entity, &PendingDestroy)>()
         .iter(world)
@@ -101,7 +98,7 @@ pub fn run_pending(world: &mut World) {
             continue;
         }
         world.entity_mut(entity).remove::<PendingDestroy>();
-        if let Err(error) = run(world, entity, kind) {
+        if let Err(error) = destroy_now(world, entity, kind) {
             debug!("deferred destroy failed: {error}");
         }
     }
@@ -181,11 +178,11 @@ mod tests {
         let graphics = drawing(&mut world, light);
 
         request(&mut world, light, DestroyKind::Light).unwrap();
-        run_pending(&mut world);
+        destroy_pending(&mut world);
         assert!(world.get_entity(light).is_ok());
 
         world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
-        run_pending(&mut world);
+        destroy_pending(&mut world);
         assert!(world.get_entity(light).is_err());
     }
 

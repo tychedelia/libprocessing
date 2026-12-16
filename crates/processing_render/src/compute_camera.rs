@@ -24,7 +24,8 @@ use bevy::{
     },
 };
 
-use crate::compute::KernelDispatch;
+use crate::{access, compute, graphics, image};
+use compute::KernelDispatch;
 
 pub struct ComputeCameraPlugin;
 
@@ -101,7 +102,7 @@ fn target(world: &mut World) -> Handle<Image> {
 
 /// The compute camera that runs after everything queued so far.
 fn camera(world: &mut World) -> Entity {
-    let order = world.resource::<crate::graphics::QueueOrder>().current();
+    let order = world.resource::<graphics::QueueOrder>().current();
     if let Some((camera, opened)) = world.resource::<ComputeCameras>().open
         && opened == order
     {
@@ -129,7 +130,7 @@ fn camera(world: &mut World) -> Entity {
             camera
         }
     };
-    let order = crate::graphics::enqueue_camera(world, camera);
+    let order = graphics::enqueue_camera(world, camera);
     world.entity_mut(camera).insert(QueuedCompute::default());
     let mut cameras = world.resource_mut::<ComputeCameras>();
     cameras.used += 1;
@@ -137,24 +138,20 @@ fn camera(world: &mut World) -> Entity {
     camera
 }
 
-fn queue(world: &mut World, work: ComputeWork, access: &crate::access::AccessSet) {
+fn queue(world: &mut World, work: ComputeWork, access: &access::AccessSet) {
     let camera = camera(world);
     seal(world);
     if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
         queued.0.push(work);
     }
-    world
-        .resource_mut::<crate::access::QueuedAccess>()
-        .record(access);
+    world.resource_mut::<access::QueuedAccess>().record(access);
 }
 
-/// Runs `work`, which reads and writes `access`, after everything queued so far.
-pub(crate) fn queue_work(app: &mut App, work: ComputeWork, access: &crate::access::AccessSet) {
+pub(crate) fn queue_work(app: &mut App, work: ComputeWork, access: &access::AccessSet) {
     queue(app.world_mut(), work, access);
 }
 
-/// Queues a kernel dispatch after the preceding GPU work.
-pub fn queue_kernel(app: &mut App, kernel: KernelDispatch, access: &crate::access::AccessSet) {
+pub fn queue_kernel(app: &mut App, kernel: KernelDispatch, access: &access::AccessSet) {
     queue(
         app.world_mut(),
         ComputeWork::Kernel(Box::new(kernel)),
@@ -189,7 +186,6 @@ struct PendingWrites {
     order: Vec<Entity>,
 }
 
-/// Stages every pending CPU write, so work queued next follows it.
 pub(crate) fn seal(world: &mut World) {
     if !world.resource::<PendingWrites>().order.is_empty() {
         world.run_system_cached(stage_pending).unwrap();
@@ -223,7 +219,6 @@ impl OpenWrite {
     }
 }
 
-/// Adds a CPU write to the pending copies.
 fn pending_write(world: &mut World, entity: Entity, write: OpenWrite) {
     let camera = camera(world);
     let mut pending = world.resource_mut::<PendingWrites>();
@@ -238,9 +233,9 @@ fn pending_write(world: &mut World, entity: Entity, write: OpenWrite) {
             }
         },
         None => {
-            let access = crate::access::AccessSet::writing(world, entity);
+            let access = access::AccessSet::writing(world, entity);
             world
-                .resource_mut::<crate::access::QueuedAccess>()
+                .resource_mut::<access::QueuedAccess>()
                 .record_copy(&access);
             write
         }
@@ -250,7 +245,6 @@ fn pending_write(world: &mut World, entity: Entity, write: OpenWrite) {
     pending.order.push(entity);
 }
 
-/// Writes `data` at `offset` of buffer `entity` after queued work; `mirrored` if the CPU copy holds it.
 pub fn queue_buffer_write(
     app: &mut App,
     entity: Entity,
@@ -274,7 +268,6 @@ pub fn queue_buffer_write(
     pending_write(app.world_mut(), entity, write);
 }
 
-/// Writes `rect` of image `entity`'s CPU copy to its texture after everything queued so far.
 pub fn queue_image_write(
     app: &mut App,
     entity: Entity,
@@ -331,8 +324,8 @@ impl Staging<'_, '_> {
                     .buffers
                     .get(&target)
                     .ok_or(ProcessingError::BufferNotFound)?;
-                let bytes = crate::compute::shader_buffer_bytes(asset)
-                    .ok_or(ProcessingError::BufferNotFound)?;
+                let bytes =
+                    compute::shader_buffer_bytes(asset).ok_or(ProcessingError::BufferNotFound)?;
                 ComputeWork::CopyBuffer {
                     staging: self.buffer(&bytes[start as usize..end as usize]),
                     target,
@@ -361,7 +354,7 @@ impl Staging<'_, '_> {
                     .data
                     .as_deref()
                     .ok_or(ProcessingError::ImageNotFound)?;
-                let px_size = crate::image::pixel_size(image.texture_descriptor.format)?;
+                let px_size = image::pixel_size(image.texture_descriptor.format)?;
                 let stride = image.texture_descriptor.size.width as usize * px_size;
                 let row = rect.width() as usize * px_size;
                 let bytes_per_row = RenderDevice::align_copy_bytes_per_row(row);
@@ -382,12 +375,10 @@ impl Staging<'_, '_> {
     }
 }
 
-/// Stages the pending write of `entity`.
 fn stage(In(entity): In<Entity>, mut staging: Staging) {
     staging.stage(entity);
 }
 
-/// Stages pending CPU writes for GPU submission.
 fn stage_pending(mut staging: Staging) {
     for entity in std::mem::take(&mut staging.pending.order) {
         staging.stage(entity);
@@ -412,12 +403,12 @@ fn clear_unclaimed(cameras: Res<ComputeCameras>, mut queued: Query<&mut QueuedCo
 
 fn run_compute(
     view: ViewQuery<&QueuedCompute>,
-    params: crate::compute::KernelParams,
+    params: compute::KernelParams,
     image_pass: crate::render::filter::ImagePass,
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     render_device: Res<RenderDevice>,
-    mut blitter: ResMut<crate::image::BlitterCache>,
+    mut blitter: ResMut<image::BlitterCache>,
     mut render_context: RenderContext,
 ) {
     let QueuedCompute(work) = view.into_inner();
@@ -493,7 +484,7 @@ fn run_compute(
                     &source.texture_view,
                     &target.texture_view,
                     target.texture_descriptor.format,
-                    crate::image::sample_filter(&render_device, source.texture_descriptor.format),
+                    image::sample_filter(&render_device, source.texture_descriptor.format),
                     false,
                 );
             }

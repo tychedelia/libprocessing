@@ -156,7 +156,7 @@ impl<K> Default for DrawSlots<K> {
 }
 
 impl<K: PartialEq> DrawSlots<K> {
-    /// Draws on `layers` this update. Draws with the same key on other layers share an entity.
+    /// Reuses matching draws on disjoint render layers.
     pub fn draw<B: Bundle>(
         &mut self,
         commands: &mut Commands,

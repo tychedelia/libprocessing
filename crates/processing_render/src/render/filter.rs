@@ -26,8 +26,9 @@ use bevy::{
 };
 use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
 
-use crate::graphics::{GraphicsView, find_view_target};
 use crate::material::custom::{Shader, apply_reflect_field, find_param_containing_field};
+use crate::{access, compute, compute_camera, graphics, image};
+use graphics::{GraphicsView, find_view_target};
 use processing_core::error::{ProcessingError, Result as ProcessingResult};
 
 const F_RESOLUTION: &str = "resolution";
@@ -72,7 +73,7 @@ pub mod threshold {
 }
 
 #[derive(Component)]
-#[require(crate::access::ShaderBindings)]
+#[require(access::ShaderBindings)]
 pub struct Filter {
     pub shader: DynamicShader,
     pub entry_point: String,
@@ -258,8 +259,8 @@ fn prepare(
 
 /// Queues a filter over everything drawn to `graphics` so far, rendered in order with its passes.
 pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResult<()> {
-    crate::graphics::close(app, graphics)?;
-    crate::graphics::invalidate_pixels(app, graphics);
+    graphics::close(app, graphics)?;
+    graphics::invalidate_pixels(app, graphics);
 
     // The pipeline must target the view target's actual texture format, which
     // bevy may transform from the requested format (HDR, sRGB compositing).
@@ -271,7 +272,7 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
     let (format, size) = match target {
         Ok(target) => target,
         Err(_) => {
-            crate::graphics::pump(app);
+            graphics::pump(app);
             app.sub_app_mut(RenderApp)
                 .world_mut()
                 .run_system_cached_with(target_info, graphics)
@@ -279,7 +280,6 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
         }
     };
 
-    // a new pipeline needs its shader in the render world
     let compiled = app
         .world()
         .get::<Filter>(filter)
@@ -287,17 +287,17 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
         .pipelines
         .contains_key(&format);
     if !compiled || !bindings_ready(app, filter)? {
-        crate::graphics::pump(app);
+        graphics::pump(app);
         if !bindings_ready(app, filter)? {
             return Err(ProcessingError::ResourceNotReady("filter binding".into()));
         }
     }
-    let mut access = crate::access::AccessSet::using(app.world(), filter);
-    crate::graphics::publish_read(app, Some(graphics), &access)?;
-    crate::access::close_dependencies(app, &access)?;
+    let mut access = access::AccessSet::using(app.world(), filter);
+    graphics::publish_read(app, Some(graphics), &access)?;
+    access::close_dependencies(app, &access)?;
     let pass = prepare(app, filter, format, size)?;
     access.canvas(graphics);
-    crate::graphics::queue_filter(app, graphics, QueuedFilter(pass), &access)
+    graphics::queue_filter(app, graphics, QueuedFilter(pass), &access)
 }
 
 /// Runs a filter over an image's own pixels
@@ -305,7 +305,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
     let (handle, format, size) = {
         let p_image = app
             .world()
-            .get::<crate::image::Image>(image)
+            .get::<image::Image>(image)
             .ok_or(ProcessingError::ImageNotFound)?;
         (
             p_image.handle.clone(),
@@ -313,8 +313,8 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
             UVec2::new(p_image.size.width, p_image.size.height),
         )
     };
-    let filter_access = crate::access::AccessSet::using(app.world(), filter);
-    crate::graphics::publish_read(app, None, &filter_access)?;
+    let filter_access = access::AccessSet::using(app.world(), filter);
+    graphics::publish_read(app, None, &filter_access)?;
     let mut access = filter_access.clone();
     access.write(app.world(), image);
     let ready = app
@@ -328,36 +328,33 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
             .get::<Filter>(filter)
             .is_some_and(|f| f.pipelines.contains_key(&format))
         && bindings_ready(app, filter)?;
-    if crate::access::plan(app, &access, ready)? == crate::access::Plan::Ordered {
-        crate::image::sync_gpu(app, image)?;
+    if access::plan(app, &access, ready)? == access::Plan::Ordered {
+        image::sync_gpu(app, image)?;
         let pass = prepare(app, filter, format, size)?;
-        crate::compute_camera::queue_work(
+        compute_camera::queue_work(
             app,
-            crate::compute_camera::ComputeWork::ImageFilter {
+            compute_camera::ComputeWork::ImageFilter {
                 target: handle,
                 pass: Box::new(pass),
             },
             &access,
         );
-        return crate::image::gpu_wrote(app, image);
+        return image::gpu_wrote(app, image);
     }
     // extracts the shader and any image the filter samples to the render world
-    crate::graphics::pump(app);
+    graphics::pump(app);
     if !bindings_ready(app, filter)? {
         return Err(ProcessingError::ResourceNotReady("filter binding".into()));
     }
-    crate::image::flush_uploads(app)?;
-    let texture = crate::image::texture_for_write(app, image)?;
+    image::flush_uploads(app)?;
+    let texture = image::texture_for_write(app, image)?;
     let pass = prepare(app, filter, texture.format(), size)?;
     app.sub_app_mut(RenderApp)
         .world_mut()
         .run_system_cached_with(run_image_pass, (texture, pass))
         .unwrap()?;
     app.world_mut()
-        .run_system_cached_with(
-            crate::compute::invalidate,
-            filter_access.written().collect(),
-        )
+        .run_system_cached_with(compute::invalidate, filter_access.written().collect())
         .unwrap();
     Ok(())
 }
@@ -372,7 +369,7 @@ fn bindings_ready(app: &App, filter: Entity) -> ProcessingResult<bool> {
     let render_world = app.sub_app(RenderApp).world();
     let gpu_buffers = render_world.resource::<RenderAssets<GpuShaderBuffer>>();
     let gpu_images = render_world.resource::<RenderAssets<GpuImage>>();
-    match crate::compute::check_bindings(
+    match compute::check_bindings(
         &f.shader,
         |handle| {
             gpu_buffers.get(handle).is_some()
@@ -636,7 +633,7 @@ struct PassInputs {
 
 impl PassContext<'_> {
     fn begin(&self, pass: &mut FilterPass) -> ProcessingResult<PassInputs> {
-        crate::compute::check_bindings(
+        compute::check_bindings(
             &pass.shader,
             |handle| self.gpu_buffers.get(handle).is_some(),
             |handle| self.gpu_images.get(handle).is_some(),
@@ -650,7 +647,6 @@ impl PassContext<'_> {
         fill_system(&mut pass.shader, F_PASS_COUNT, &pass.passes);
         let has_pass_index = find_param_containing_field(&pass.shader, F_PASS_INDEX).is_some();
 
-        // wesl mangles the imported bindings' names, so they're found by slot
         let reflection = pass.shader.reflection();
         let named = |slot: (u32, u32)| {
             reflection

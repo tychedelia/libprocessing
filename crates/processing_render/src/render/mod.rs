@@ -1733,11 +1733,10 @@ pub fn clear_flush_transients(
     }
 }
 
-/// A draw transient a queued pass still uses, despawned once its update is extracted.
+/// Draw entities awaiting extraction.
 #[derive(Component, Default)]
 pub struct Retired;
 
-/// A new draw starts without its queued draw's transients, which live until they render.
 pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
     let transients: Vec<Entity> = world
         .get::<DrawTransients>(graphics)
@@ -1751,14 +1750,12 @@ pub fn retire_draw_transients(world: &mut World, graphics: Entity) {
     }
 }
 
-/// Despawns the transients the update just extracted.
 pub fn despawn_retired(mut commands: Commands, retired: Query<Entity, With<Retired>>) {
     for entity in &retired {
         commands.entity(entity).despawn();
     }
 }
 
-/// Lights last for the rest of a graphics' draw, so a new segment sees those of earlier ones.
 pub fn share_draw_transients(world: &mut World, graphics: Entity, segment: Entity) {
     let Some(segment_layers) = world.get::<RenderLayers>(segment).cloned() else {
         return;

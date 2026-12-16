@@ -967,8 +967,7 @@ impl CommandBuffer {
         Self::default()
     }
 
-    /// Records `cmd`; true if the commands now refer to something they didn't, or their carried
-    /// style starts to count.
+    /// Records `cmd`, returning whether recorded dependencies changed.
     pub fn push(&mut self, cmd: DrawCommand) -> bool {
         let mut changed = self.commands.is_empty();
         cmd.references(|entity, read| match self.references.get_mut(&entity) {

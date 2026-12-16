@@ -39,12 +39,10 @@ impl AccessSet {
         members(world, entity, true, &mut |dep| self.0.push(dep));
     }
 
-    /// Adds `entity` and everything bound to it.
     pub fn uses(&mut self, world: &World, entity: Entity) {
         uses(world, entity, &mut |dep| self.0.push(dep));
     }
 
-    /// Adds the canvas of `graphics` as written.
     pub fn canvas(&mut self, graphics: Entity) {
         self.0.push(Dependency {
             entity: Some(graphics),
@@ -53,7 +51,6 @@ impl AccessSet {
         });
     }
 
-    /// Adds the output image of `graphics` as written.
     pub fn output(&mut self, world: &World, graphics: Entity) {
         if let Some(surface) = world.get::<crate::graphics::GraphicsSurface>(graphics) {
             self.write(world, surface.0);
@@ -96,7 +93,6 @@ impl Conflicts {
     }
 }
 
-/// The hazards between queued work and `set`.
 pub fn conflicts(world: &World, set: &AccessSet) -> Conflicts {
     let queued = world.resource::<QueuedAccess>();
     let mut conflicts = Conflicts::default();
@@ -107,13 +103,11 @@ pub fn conflicts(world: &World, set: &AccessSet) -> Conflicts {
     conflicts
 }
 
-/// Whether queued GPU work writes a resource in `set`.
 pub fn computed(world: &World, set: &AccessSet) -> bool {
     let queued = world.resource::<QueuedAccess>();
     set.ids().any(|id| queued.computes(&id))
 }
 
-/// Closes recorded work touching `set` and returns its hazards.
 pub fn check(app: &mut App, set: &AccessSet) -> Result<Conflicts> {
     close_dependencies(app, set)?;
     Ok(conflicts(app.world(), set))
@@ -122,11 +116,8 @@ pub fn check(app: &mut App, set: &AccessSet) -> Result<Conflicts> {
 /// When an operation on GPU data runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plan {
-    /// Runs immediately.
     Now,
-    /// Runs in order after queued work.
     Ordered,
-    /// Runs after an update renders queued work.
     Pump,
 }
 
@@ -140,12 +131,10 @@ fn decide(conflicts: Conflicts, orderable: bool) -> Plan {
     }
 }
 
-/// Plans an operation on `set`.
 pub fn plan(app: &mut App, set: &AccessSet, orderable: bool) -> Result<Plan> {
     Ok(decide(check(app, set)?, orderable))
 }
 
-/// Plans a GPU write to `entity`.
 pub fn write(app: &mut App, entity: Entity, orderable: bool) -> Result<Plan> {
     let set = AccessSet::writing(app.world(), entity);
     plan(app, &set, orderable)
@@ -203,20 +192,19 @@ pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Plans a dispatch of kernel `shader`, returning its accesses.
 pub fn dispatch(app: &mut App, shader: Entity) -> Result<(Plan, AccessSet)> {
     let set = AccessSet::using(app.world(), shader);
     close_dependencies(app, &set)?;
     crate::graphics::publish_read(app, None, &set)?;
     let world = app.world();
-    if binds_queued_canvas(world, &set) {
+    if binds_queued_graphics(world, &set) {
         return Ok((Plan::Pump, set));
     }
     Ok((decide(conflicts(world, &set), true), set))
 }
 
 /// Whether `set` binds the output of a graphics with queued passes.
-fn binds_queued_canvas(world: &World, set: &AccessSet) -> bool {
+fn binds_queued_graphics(world: &World, set: &AccessSet) -> bool {
     set.entities().into_iter().any(|entity| {
         world
             .get::<crate::graphics::SurfaceOwner>(entity)
