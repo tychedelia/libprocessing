@@ -46,7 +46,10 @@ use crate::{
     material::ProcessingMaterial,
     material::custom::{CustomMaterial, CustomVariants, VariantKey, Variants},
     particles::{Particles, ParticlesDraw},
-    render::{material::UntypedMaterial, primitive::rect},
+    render::{
+        material::{MaterialHandle, UntypedMaterial},
+        primitive::rect,
+    },
     text::font::TextContext,
 };
 
@@ -327,7 +330,7 @@ pub fn flush_draw_commands(
     p_windows: Query<&Window>,
     p_images: Query<&Image>,
     p_geometries: Query<(&Geometry, Option<&GltfNodeTransform>)>,
-    p_material_handles: Query<&UntypedMaterial>,
+    p_material_handles: Query<&MaterialHandle>,
     mut p_particles: Query<&mut Particles>,
     p_particle_buffers: Query<&crate::compute::Buffer>,
     builtin_attributes: Res<crate::geometry::attribute::BuiltinAttributes>,
@@ -1777,7 +1780,7 @@ fn spawn_mesh(
     batch: &mut BatchState,
     mesh: Mesh,
     z_offset: f32,
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     let Some(key) = &batch.material_key else {
         return;
@@ -1839,7 +1842,7 @@ fn start_batch(
     batch: &mut BatchState,
     state: &RenderState,
     material_key: MaterialKey,
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     flush_batch(res, batch, material_handles);
     batch.material_key = Some(material_key);
@@ -1886,7 +1889,7 @@ fn batch_write(
     batch: &mut BatchState,
     state: &RenderState,
     material_key: MaterialKey,
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
     write: impl FnOnce(&mut Mesh),
 ) {
     if needs_batch(batch, state, &material_key) {
@@ -2113,7 +2116,7 @@ fn add_fill(
     batch: &mut BatchState,
     state: &RenderState,
     tessellate: impl FnOnce(&mut Mesh, Color),
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     let Some(color) = state.style.fill.color() else {
         return;
@@ -2133,7 +2136,7 @@ fn add_stroke(
     batch: &mut BatchState,
     state: &RenderState,
     tessellate: impl FnOnce(&mut dyn PathSink, Color, f32),
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     if state.three_d {
         if let Some((color, weight)) = state.style.stroke() {
@@ -2159,7 +2162,7 @@ fn add_stroke_weighted(
     state: &RenderState,
     stroke_weight: f32,
     tessellate: impl FnOnce(&mut Mesh, Color, f32),
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     let Some(color) = state.style.stroke_color else {
         return;
@@ -2273,7 +2276,7 @@ fn mesh_is_empty(mesh: &Mesh) -> bool {
 fn flush_batch(
     res: &mut RenderResources,
     batch: &mut BatchState,
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     if let Some(mut mesh) = batch.current_mesh.take()
         && !mesh_is_empty(&mesh)
@@ -2312,7 +2315,7 @@ fn add_shape3d(
     key: ShapeKey,
     size: Vec3,
     build: impl FnOnce(bool) -> Mesh,
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     // a zero or non-finite size cannot scale a unit mesh
     let scalable = size.is_finite() && size.cmpne(Vec3::ZERO).all();
@@ -2430,7 +2433,7 @@ fn draw_mesh3d(
     state: &RenderState,
     draws: &mut MeshDraws,
     draw: Mesh3dDraw,
-    material_handles: &Query<&UntypedMaterial>,
+    material_handles: &Query<&MaterialHandle>,
 ) {
     flush_batch(res, batch, material_handles);
 

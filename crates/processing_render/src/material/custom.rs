@@ -63,7 +63,7 @@ use bevy_naga_reflect::dynamic_shader::DynamicShader;
 
 use bevy::shader::Shader as ShaderAsset;
 
-use crate::render::material::{Depth, SOLID, UntypedMaterial};
+use crate::render::material::{Depth, MaterialHandle, SOLID};
 use crate::shader_value::ShaderValue;
 use processing_core::config::Config;
 use processing_core::error::{ProcessingError, Result};
@@ -845,12 +845,7 @@ pub fn create_custom(
         instance_fill: true,
     };
     let handle = custom_materials.add(material);
-    Ok(commands
-        .spawn((
-            UntypedMaterial(handle.untyped()),
-            crate::render::material::EditableMaterial,
-        ))
-        .id())
+    Ok(commands.spawn((MaterialHandle(handle.untyped()),)).id())
 }
 
 /// Where a uniform value goes: a parameter, or a field of a struct parameter.

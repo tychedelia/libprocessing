@@ -12,7 +12,7 @@ use crate::{
     geometry::Geometry,
     image::Image,
     particles::{Particles, grid::Grid},
-    render::material::UntypedMaterial,
+    render::material::MaterialHandle,
 };
 
 /// Physical identity used for dependency tracking.
@@ -85,7 +85,7 @@ pub(super) fn identity(world: &World, entity: Entity, f: &mut impl FnMut(Entity,
         f(entity, ResourceId::Buffer(buffer.handle.id()));
     } else if let Some(geometry) = world.get::<Geometry>(entity) {
         f(entity, ResourceId::Mesh(geometry.handle.id()));
-    } else if let Some(material) = world.get::<UntypedMaterial>(entity) {
+    } else if let Some(material) = world.get::<MaterialHandle>(entity) {
         f(entity, ResourceId::Material(material.0.id()));
     } else if let Some(grid) = world.get::<Grid>(entity) {
         for buffer in [grid.offsets, grid.cursor, grid.sorted] {
@@ -146,7 +146,7 @@ fn material_assets(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)
     use crate::{
         particles::material::ParticlesMaterial, render::material::ProcessingExtendedMaterial,
     };
-    let Some(material) = world.get::<UntypedMaterial>(entity) else {
+    let Some(material) = world.get::<MaterialHandle>(entity) else {
         return;
     };
     let id = material.0.id();

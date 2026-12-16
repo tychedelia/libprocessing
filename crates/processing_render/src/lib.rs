@@ -2324,7 +2324,7 @@ fn material_set_particles_buffer(
 ) -> error::Result<()> {
     use crate::material::ProcessingMaterial;
     use crate::particles::material::{ParticlesExtension, ParticlesMaterial};
-    use crate::render::material::UntypedMaterial;
+    use crate::render::material::MaterialHandle;
     use bevy::pbr::ExtendedMaterial;
 
     type DefaultMat = ExtendedMaterial<StandardMaterial, ProcessingMaterial>;
@@ -2339,7 +2339,7 @@ fn material_set_particles_buffer(
             .clone();
         let untyped = app
             .world()
-            .get::<UntypedMaterial>(entity)
+            .get::<MaterialHandle>(entity)
             .ok_or(error::ProcessingError::MaterialNotFound)?
             .0
             .clone();
@@ -2390,7 +2390,7 @@ fn material_set_particles_buffer(
             });
         world
             .entity_mut(entity)
-            .insert(UntypedMaterial(new_handle.untyped()));
+            .insert(MaterialHandle(new_handle.untyped()));
         access::dependencies_changed(world);
         Ok(())
     })
@@ -3023,7 +3023,7 @@ pub fn shader_set(
     app_mut(|app| {
         if app
             .world()
-            .get::<render::material::UntypedMaterial>(entity)
+            .get::<render::material::MaterialHandle>(entity)
             .is_some()
         {
             access::edit_material(app, entity)?;

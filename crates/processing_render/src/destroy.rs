@@ -38,7 +38,7 @@ impl DestroyKind {
             Self::Image => entity.contains::<crate::image::Image>(),
             Self::Light => entity.contains::<crate::light::ProcessingLight>(),
             Self::Geometry => entity.contains::<crate::geometry::Geometry>(),
-            Self::Material => entity.contains::<crate::render::material::EditableMaterial>(),
+            Self::Material => entity.contains::<crate::render::material::MaterialHandle>(),
             Self::Buffer => entity.contains::<crate::compute::Buffer>(),
             Self::Particles => entity.contains::<crate::particles::Particles>(),
         }

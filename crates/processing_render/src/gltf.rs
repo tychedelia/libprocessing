@@ -16,7 +16,7 @@ use crate::graphics;
 use crate::light::{LightOf, ProcessingLight};
 use crate::material::ProcessingMaterial;
 use crate::render::command::LightKind;
-use crate::render::material::{ProcessingExtendedMaterial, UntypedMaterial};
+use crate::render::material::{MaterialHandle, ProcessingExtendedMaterial};
 use processing_core::config::Config;
 use processing_core::error::{ProcessingError, Result};
 
@@ -330,12 +330,7 @@ pub fn material(
             base: standard,
             extension: ProcessingMaterial::default(),
         });
-    let entity = world
-        .spawn((
-            UntypedMaterial(handle.untyped()),
-            crate::render::material::EditableMaterial,
-        ))
-        .id();
+    let entity = world.spawn((MaterialHandle(handle.untyped()),)).id();
     Ok(entity)
 }
 
