@@ -1079,6 +1079,7 @@ fn is_queued(app: &App, entity: Entity) -> bool {
 
 /// Gives `camera` the next place in the frame order and queues it, returning its order.
 pub(crate) fn enqueue_camera(world: &mut World, camera: Entity) -> isize {
+    crate::compute_camera::seal(world);
     let order = world.resource_mut::<QueueOrder>().advance();
     if let Some(mut camera) = world.get_mut::<Camera>(camera) {
         camera.order = order;

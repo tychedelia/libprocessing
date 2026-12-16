@@ -31,10 +31,10 @@ pub struct ComputeCameraPlugin;
 impl Plugin for ComputeCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ComputeCameras>()
-            .init_resource::<OpenWrites>()
+            .init_resource::<PendingWrites>()
             .add_plugins(ExtractComponentPlugin::<QueuedCompute>::default())
             .add_systems(First, clear_unclaimed)
-            .add_systems(Last, (stage_open_writes, reset_camera_pool).chain());
+            .add_systems(Last, (stage_pending, reset_camera_pool).chain());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .add_schedule(Schedule::new(ComputeGraph))
@@ -50,8 +50,6 @@ pub struct ComputeGraph;
 #[derive(Clone)]
 pub(crate) enum ComputeWork {
     Kernel(Box<KernelDispatch>),
-    /// A CPU write whose data is staged at the end of the update.
-    Open,
     CopyBuffer {
         staging: WgpuBuffer,
         target: Handle<ShaderBuffer>,
@@ -141,6 +139,7 @@ fn camera(world: &mut World) -> Entity {
 
 fn queue(world: &mut World, work: ComputeWork, access: &crate::access::AccessSet) {
     let camera = camera(world);
+    seal(world);
     if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
         queued.0.push(work);
     }
@@ -182,48 +181,73 @@ enum OpenWrite {
     },
 }
 
-/// Open CPU writes by target, with the camera and work index holding them.
+/// CPU writes at the tail of the queue, one per target, in the order they opened.
 #[derive(Resource, Default)]
-struct OpenWrites(EntityHashMap<(Entity, usize, OpenWrite)>);
-
-/// Whether a write to `entity` can join its open write: nothing has been queued after it.
-fn joinable(world: &World, entity: Entity) -> bool {
-    let Some(&(camera, index, _)) = world.resource::<OpenWrites>().0.get(&entity) else {
-        return false;
-    };
-    let order = world.resource::<crate::graphics::QueueOrder>().current();
-    world.resource::<ComputeCameras>().open == Some((camera, order))
-        && world
-            .get::<QueuedCompute>(camera)
-            .is_some_and(|queued| queued.0.len() == index + 1)
+struct PendingWrites {
+    camera: Option<Entity>,
+    writes: EntityHashMap<OpenWrite>,
+    order: Vec<Entity>,
 }
 
-/// Stages the open write of `entity` unless the next write can join it.
-pub fn seal(app: &mut App, entity: Entity) {
-    let world = app.world_mut();
-    if joinable(world, entity) {
-        return;
+/// Stages every pending CPU write, so work queued next follows it.
+pub(crate) fn seal(world: &mut World) {
+    if !world.resource::<PendingWrites>().order.is_empty() {
+        world.run_system_cached(stage_pending).unwrap();
     }
-    world.run_system_cached_with(stage, entity).unwrap();
 }
 
-fn open_write(world: &mut World, entity: Entity, write: OpenWrite) {
-    world.run_system_cached_with(stage, entity).unwrap();
+impl OpenWrite {
+    /// Merges `write` into this one, handing it back when the two can't merge.
+    fn join(&mut self, write: OpenWrite) -> Result<(), OpenWrite> {
+        match (self, write) {
+            (
+                OpenWrite::Mirrored { start, end, .. },
+                OpenWrite::Mirrored {
+                    start: s, end: e, ..
+                },
+            ) => {
+                *start = (*start).min(s);
+                *end = (*end).max(e);
+                Ok(())
+            }
+            (OpenWrite::Chunks { chunks, .. }, OpenWrite::Chunks { chunks: more, .. }) => {
+                chunks.extend(more);
+                Ok(())
+            }
+            (OpenWrite::Image { rect, .. }, OpenWrite::Image { rect: more, .. }) => {
+                *rect = rect.union(more);
+                Ok(())
+            }
+            (_, write) => Err(write),
+        }
+    }
+}
+
+/// Merges `write` into the pending write of `entity`, or makes it a new pending write.
+fn pending_write(world: &mut World, entity: Entity, write: OpenWrite) {
     let camera = camera(world);
-    let index = world
-        .get::<QueuedCompute>(camera)
-        .map_or(0, |queued| queued.0.len());
-    let access = crate::access::AccessSet::writing(world, entity);
-    if let Some(mut queued) = world.get_mut::<QueuedCompute>(camera) {
-        queued.0.push(ComputeWork::Open);
-    }
-    world
-        .resource_mut::<crate::access::QueuedAccess>()
-        .record_copy(&access);
-    world
-        .resource_mut::<OpenWrites>()
-        .0
-        .insert(entity, (camera, index, write));
+    let mut pending = world.resource_mut::<PendingWrites>();
+    debug_assert!(pending.order.is_empty() || pending.camera == Some(camera));
+    pending.camera = Some(camera);
+    let write = match pending.writes.get_mut(&entity) {
+        Some(open) => match open.join(write) {
+            Ok(()) => return,
+            Err(write) => {
+                world.run_system_cached_with(stage, entity).unwrap();
+                write
+            }
+        },
+        None => {
+            let access = crate::access::AccessSet::writing(world, entity);
+            world
+                .resource_mut::<crate::access::QueuedAccess>()
+                .record_copy(&access);
+            write
+        }
+    };
+    let mut pending = world.resource_mut::<PendingWrites>();
+    pending.writes.insert(entity, write);
+    pending.order.push(entity);
 }
 
 /// Writes `data` at `offset` of buffer `entity` after queued work; `mirrored` if the CPU copy holds it.
@@ -235,37 +259,11 @@ pub fn queue_buffer_write(
     data: Vec<u8>,
     mirrored: bool,
 ) {
-    let world = app.world_mut();
-    let end = offset + data.len() as u64;
-    if joinable(world, entity) {
-        let mut writes = world.resource_mut::<OpenWrites>();
-        let joined = match writes.0.get_mut(&entity) {
-            Some((
-                _,
-                _,
-                OpenWrite::Mirrored {
-                    start: s, end: e, ..
-                },
-            )) if mirrored => {
-                *s = (*s).min(offset);
-                *e = (*e).max(end);
-                true
-            }
-            Some((_, _, OpenWrite::Chunks { chunks, .. })) if !mirrored => {
-                chunks.push((offset, data.clone()));
-                true
-            }
-            _ => false,
-        };
-        if joined {
-            return;
-        }
-    }
     let write = if mirrored {
         OpenWrite::Mirrored {
             target,
             start: offset,
-            end,
+            end: offset + data.len() as u64,
         }
     } else {
         OpenWrite::Chunks {
@@ -273,7 +271,7 @@ pub fn queue_buffer_write(
             chunks: vec![(offset, data)],
         }
     };
-    open_write(world, entity, write);
+    pending_write(app.world_mut(), entity, write);
 }
 
 /// Writes `rect` of image `entity`'s CPU copy to its texture after everything queued so far.
@@ -283,21 +281,13 @@ pub fn queue_image_write(
     target: Handle<bevy::image::Image>,
     rect: URect,
 ) {
-    let world = app.world_mut();
-    if joinable(world, entity)
-        && let Some((_, _, OpenWrite::Image { rect: open, .. })) =
-            world.resource_mut::<OpenWrites>().0.get_mut(&entity)
-    {
-        *open = open.union(rect);
-        return;
-    }
-    open_write(world, entity, OpenWrite::Image { target, rect });
+    pending_write(app.world_mut(), entity, OpenWrite::Image { target, rect });
 }
 
 /// Turns open CPU writes into copies from staging buffers.
 #[derive(SystemParam)]
 struct Staging<'w, 's> {
-    open: ResMut<'w, OpenWrites>,
+    pending: ResMut<'w, PendingWrites>,
     buffers: Res<'w, Assets<ShaderBuffer>>,
     images: Res<'w, Assets<bevy::image::Image>>,
     device: Res<'w, RenderDevice>,
@@ -306,7 +296,11 @@ struct Staging<'w, 's> {
 
 impl Staging<'_, '_> {
     fn stage(&mut self, entity: Entity) {
-        let Some((camera, index, write)) = self.open.0.remove(&entity) else {
+        let Some(write) = self.pending.writes.remove(&entity) else {
+            return;
+        };
+        self.pending.order.retain(|&pending| pending != entity);
+        let Some(camera) = self.pending.camera else {
             return;
         };
         let work = match self.staged(write) {
@@ -316,10 +310,8 @@ impl Staging<'_, '_> {
                 return;
             }
         };
-        if let Ok(mut queued) = self.queued.get_mut(camera)
-            && let Some(slot) = queued.0.get_mut(index)
-        {
-            *slot = work;
+        if let Ok(mut queued) = self.queued.get_mut(camera) {
+            queued.0.push(work);
         }
     }
 
@@ -390,15 +382,14 @@ impl Staging<'_, '_> {
     }
 }
 
-/// Stages the open write of `entity`.
+/// Stages the pending write of `entity`.
 fn stage(In(entity): In<Entity>, mut staging: Staging) {
     staging.stage(entity);
 }
 
 /// Stages pending CPU writes for GPU submission.
-fn stage_open_writes(mut staging: Staging) {
-    let open: Vec<Entity> = staging.open.0.keys().copied().collect();
-    for entity in open {
+fn stage_pending(mut staging: Staging) {
+    for entity in std::mem::take(&mut staging.pending.order) {
         staging.stage(entity);
     }
 }
@@ -441,7 +432,6 @@ fn run_compute(
                     warn!("compute kernel failed: {error}");
                 }
             }
-            ComputeWork::Open => warn!("CPU write dropped: it was never staged"),
             ComputeWork::CopyBuffer {
                 staging,
                 target,

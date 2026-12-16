@@ -2923,7 +2923,6 @@ fn buffer_write_range(
                     buffer.synced = false;
                 }
                 let synced = buffer.synced;
-                compute_camera::seal(app, entity);
                 if synced {
                     app.world_mut()
                         .run_system_cached_with(

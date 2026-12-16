@@ -1244,7 +1244,6 @@ pub fn before_cpu_write(app: &mut App, entity: Entity) -> ProcessingResult<bool>
         crate::access::Plan::Ordered => {
             // writes made before the queued work used the image belong ahead of it
             sync_gpu(app, entity)?;
-            crate::compute_camera::seal(app, entity);
             Ok(true)
         }
     }
