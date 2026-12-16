@@ -364,3 +364,9 @@ frame = 3
 name = "py_graphics_reader_before_present"
 python = "Demos/Tests/graphics_reader_before_present.py"
 frame = 3
+
+# CPU writes stay in order around kernels, draws and an update forced mid-frame
+[[case]]
+name = "py_ordered_writes"
+python = "Demos/Tests/ordered_writes.py"
+frame = 3
