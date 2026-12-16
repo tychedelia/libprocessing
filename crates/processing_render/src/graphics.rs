@@ -1406,7 +1406,8 @@ pub fn flush_pending(app: &mut App, entity: Entity) -> Result<()> {
     if has_commands(app, entity) {
         close(app, entity)
     } else {
-        upload_dirty(app, entity)
+        upload_dirty(app, entity)?;
+        publish(app, entity)
     }
 }
 
@@ -1516,11 +1517,12 @@ pub fn main_texture(app: &mut App, entity: Entity) -> Result<Texture> {
     Ok(view_target(app, entity)?.main_texture().clone())
 }
 
-/// Drops the CPU copy after something other than a flush wrote the canvas texture
+/// Drops the CPU copy and marks the output stale after something other than a pass wrote the canvas
 pub fn invalidate_pixels(app: &mut App, entity: Entity) {
     if let Some(mut graphics) = app.world_mut().get_mut::<Graphics>(entity) {
         graphics.pixels = None;
         graphics.dirty = None;
+        mark_unpublished(app.world_mut(), entity);
     }
 }
 
