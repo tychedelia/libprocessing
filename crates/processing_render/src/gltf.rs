@@ -330,7 +330,12 @@ pub fn material(
             base: standard,
             extension: ProcessingMaterial::default(),
         });
-    let entity = world.spawn(UntypedMaterial(handle.untyped())).id();
+    let entity = world
+        .spawn((
+            UntypedMaterial(handle.untyped()),
+            crate::access::ShaderBindings::default(),
+        ))
+        .id();
     Ok(entity)
 }
 

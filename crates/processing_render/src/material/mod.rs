@@ -91,12 +91,17 @@ pub fn create_pbr(
             ..default()
         },
     });
-    commands.spawn(UntypedMaterial(handle.untyped())).id()
+    commands
+        .spawn((
+            UntypedMaterial(handle.untyped()),
+            crate::access::ShaderBindings::default(),
+        ))
+        .id()
 }
 
 pub fn set_property(
     In((entity, name, value)): In<(Entity, String, ShaderValue)>,
-    mut material_handles: Query<(&UntypedMaterial, &mut crate::access::ShaderBindings)>,
+    mut material_handles: Query<(&UntypedMaterial, Option<&mut crate::access::ShaderBindings>)>,
     images: Query<&crate::image::Image>,
     mut extended_materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, ProcessingMaterial>>>,
     mut particles_materials: ResMut<Assets<crate::particles::material::ParticlesMaterial>>,
@@ -114,7 +119,7 @@ pub fn set_property(
         _ => None,
     };
 
-    let (untyped, mut tracked) = material_handles
+    let (untyped, tracked) = material_handles
         .get_mut(entity)
         .map_err(|_| ProcessingError::MaterialNotFound)?;
 
@@ -151,6 +156,7 @@ pub fn set_property(
             &value,
             &bindable,
         )?;
+        let mut tracked = tracked.ok_or(ProcessingError::MaterialNotFound)?;
         assignment.commit_to_shader(&mut mat.shader, &mut tracked);
         return Ok(());
     }

@@ -845,7 +845,12 @@ pub fn create_custom(
         instance_fill: true,
     };
     let handle = custom_materials.add(material);
-    Ok(commands.spawn(UntypedMaterial(handle.untyped())).id())
+    Ok(commands
+        .spawn((
+            UntypedMaterial(handle.untyped()),
+            crate::access::ShaderBindings::default(),
+        ))
+        .id())
 }
 
 /// Where a uniform value goes: a parameter, or a field of a struct parameter.
