@@ -119,7 +119,6 @@ mod tests {
     fn world() -> World {
         let mut world = World::new();
         world.init_resource::<QueuedAccess>();
-        world.init_resource::<crate::access::CommandBuffers>();
         world.init_resource::<crate::access::ClosedUsers>();
         world
     }

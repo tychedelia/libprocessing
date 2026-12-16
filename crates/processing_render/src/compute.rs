@@ -72,14 +72,14 @@ pub(crate) fn write_cpu(
     offset: u64,
     data: &[u8],
 ) -> ProcessingResult<()> {
-    let handle = world
+    let id = world
         .get::<Buffer>(entity)
         .ok_or(ProcessingError::BufferNotFound)?
         .handle
-        .clone();
+        .id();
     let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
     let asset = buffers
-        .get_mut_untracked(handle.id())
+        .get_mut_untracked(id)
         .ok_or(ProcessingError::BufferNotFound)?;
     patch_asset(asset, offset, data)?;
     let end = offset + data.len() as u64;
@@ -94,9 +94,14 @@ pub(crate) fn write_cpu(
     Ok(())
 }
 
-type PendingWrite = (Handle<ShaderBuffer>, u64, Vec<u8>);
+/// Bytes written at `offset` of a buffer asset.
+pub struct BufferWrite {
+    pub handle: Handle<ShaderBuffer>,
+    pub offset: u64,
+    pub data: Vec<u8>,
+}
 
-fn take_pending(world: &mut World, entities: Option<&[Entity]>) -> Vec<PendingWrite> {
+fn take_pending(world: &mut World, entities: Option<&[Entity]>) -> Vec<BufferWrite> {
     let waiting: Vec<Entity> = {
         let pending = &world.resource::<PendingUploads>().0;
         match entities {
@@ -126,7 +131,11 @@ fn take_pending(world: &mut World, entities: Option<&[Entity]>) -> Vec<PendingWr
         else {
             continue;
         };
-        writes.push((handle, start, bytes));
+        writes.push(BufferWrite {
+            handle,
+            offset: start,
+            data: bytes,
+        });
     }
     writes
 }
@@ -144,7 +153,7 @@ pub(crate) fn upload_pending(app: &mut App, entities: Option<&[Entity]>) {
 
 /// The CPU writes an update sends to the GPU before its passes run.
 #[derive(Resource, Default)]
-struct UpdateUploads(Vec<PendingWrite>);
+struct UpdateUploads(Vec<BufferWrite>);
 
 fn extract_uploads(
     mut main_world: ResMut<bevy::render::MainWorld>,
@@ -158,7 +167,12 @@ fn write_uploads(
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     render_queue: Res<RenderQueue>,
 ) {
-    for (handle, offset, data) in uploads.0.drain(..) {
+    for BufferWrite {
+        handle,
+        offset,
+        data,
+    } in uploads.0.drain(..)
+    {
         if let Some(gpu_buffer) = gpu_buffers.get(&handle) {
             render_queue.write_buffer(&gpu_buffer.buffer, offset, &data);
         }
@@ -236,32 +250,37 @@ pub fn create_buffer_with_data(
 
 /// Writes to the GPU buffer, false if it isn't prepared yet.
 pub fn write_buffer_gpu(
-    InRef((handle, offset, data)): InRef<(Handle<ShaderBuffer>, u64, Vec<u8>)>,
+    InRef(write): InRef<BufferWrite>,
     gpu_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     render_queue: Res<RenderQueue>,
 ) -> bool {
-    let Some(gpu_buffer) = gpu_buffers.get(handle) else {
+    let Some(gpu_buffer) = gpu_buffers.get(&write.handle) else {
         return false;
     };
-    render_queue.write_buffer(&gpu_buffer.buffer, *offset, data);
+    render_queue.write_buffer(&gpu_buffer.buffer, write.offset, &write.data);
     true
 }
 
-/// Writes to the buffer's asset.
+/// Writes to the buffer's asset, so the asset re-uploads.
 pub fn write_buffer_asset(
-    In(((handle, offset, data), tracked)): In<((Handle<ShaderBuffer>, u64, Vec<u8>), bool)>,
+    InRef(write): InRef<BufferWrite>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) -> ProcessingResult<()> {
-    let patched = if tracked {
-        buffers
-            .get_mut(&handle)
-            .map(|mut asset| patch_asset(&mut asset, offset, &data))
-    } else {
-        buffers
-            .get_mut_untracked(handle.id())
-            .map(|asset| patch_asset(asset, offset, &data))
-    };
-    patched.ok_or(ProcessingError::BufferNotFound)?
+    let mut asset = buffers
+        .get_mut(&write.handle)
+        .ok_or(ProcessingError::BufferNotFound)?;
+    patch_asset(&mut asset, write.offset, &write.data)
+}
+
+/// Writes to the buffer's asset without re-uploading it.
+pub fn patch_buffer_asset(
+    InRef(write): InRef<BufferWrite>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) -> ProcessingResult<()> {
+    let asset = buffers
+        .get_mut_untracked(write.handle.id())
+        .ok_or(ProcessingError::BufferNotFound)?;
+    patch_asset(asset, write.offset, &write.data)
 }
 
 /// The CPU copy of a buffer's contents, if it has one.
@@ -673,8 +692,8 @@ impl KernelParams<'_> {
     }
 }
 
-pub fn check(In(kernel): In<KernelDispatch>, params: KernelParams) -> ProcessingResult<()> {
-    params.check(&kernel)
+pub fn check(InRef(kernel): InRef<KernelDispatch>, params: KernelParams) -> ProcessingResult<()> {
+    params.check(kernel)
 }
 
 pub fn dispatch(

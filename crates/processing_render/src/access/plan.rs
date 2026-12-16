@@ -69,12 +69,9 @@ impl AccessSet {
         self.0.iter().filter(|dep| dep.writes).map(|dep| dep.id)
     }
 
-    /// The distinct entities in the set.
-    pub fn entities(&self) -> Vec<Entity> {
-        let mut entities: Vec<Entity> = self.0.iter().filter_map(|dep| dep.entity).collect();
-        entities.sort();
-        entities.dedup();
-        entities
+    /// The entities in the set, possibly repeated.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.0.iter().filter_map(|dep| dep.entity)
     }
 }
 
@@ -205,7 +202,7 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<(Plan, AccessSet)> {
 
 /// Whether `set` binds the output of a graphics with queued passes.
 fn binds_queued_graphics(world: &World, set: &AccessSet) -> bool {
-    set.entities().into_iter().any(|entity| {
+    set.entities().any(|entity| {
         world
             .get::<crate::graphics::SurfaceOwner>(entity)
             .is_some_and(|owner| {

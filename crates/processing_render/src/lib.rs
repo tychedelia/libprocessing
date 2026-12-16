@@ -133,7 +133,6 @@ impl Plugin for ProcessingRenderPlugin {
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<access::QueuedAccess>()
             .init_resource::<access::AssetOwners>()
-            .init_resource::<access::CommandBuffers>()
             .init_resource::<access::ClosedUsers>()
             .init_resource::<compute::PendingUploads>()
             .init_resource::<render::pool::BatchMaterials>()
@@ -2922,15 +2921,24 @@ fn buffer_write_range(
                     buffer.synced = false;
                 }
                 let synced = buffer.synced;
+                let write = compute::BufferWrite {
+                    handle,
+                    offset,
+                    data,
+                };
                 if synced {
                     app.world_mut()
-                        .run_system_cached_with(
-                            compute::write_buffer_asset,
-                            ((handle.clone(), offset, data.clone()), false),
-                        )
+                        .run_system_cached_with(compute::patch_buffer_asset, &write)
                         .unwrap()?;
                 }
-                compute_camera::queue_buffer_write(app, entity, handle, offset, data, synced);
+                compute_camera::queue_buffer_write(
+                    app,
+                    entity,
+                    write.handle,
+                    write.offset,
+                    write.data,
+                    synced,
+                );
                 return Ok(());
             }
         }
@@ -2942,24 +2950,26 @@ fn buffer_write_range(
         if on_gpu && synced {
             return compute::write_cpu(app.world_mut(), entity, offset, &data);
         }
-        let write = (handle, offset, data);
-        let on_gpu = app
+        let write = compute::BufferWrite {
+            handle,
+            offset,
+            data,
+        };
+        let uploaded = app
             .sub_app_mut(bevy::render::RenderApp)
             .world_mut()
             .run_system_cached_with(compute::write_buffer_gpu, &write)
             .unwrap();
-        let synced = app
-            .world()
-            .get::<compute::Buffer>(entity)
-            .ok_or(error::ProcessingError::BufferNotFound)?
-            .synced;
-        // next read will refresh
-        if on_gpu && !synced {
+        if uploaded && !synced {
             return Ok(());
         }
-        app.world_mut()
-            .run_system_cached_with(compute::write_buffer_asset, (write, !on_gpu))
-            .unwrap()
+        let world = app.world_mut();
+        if uploaded {
+            world.run_system_cached_with(compute::patch_buffer_asset, &write)
+        } else {
+            world.run_system_cached_with(compute::write_buffer_asset, &write)
+        }
+        .unwrap()
     })
 }
 
@@ -3027,16 +3037,14 @@ pub fn shader_set(
         {
             access::edit_material(app, entity)?;
         }
+        let property = (entity, name, value);
         let handled = app
             .world_mut()
-            .run_system_cached_with(
-                shader_property::set_property,
-                (entity, name.clone(), value.clone()),
-            )
+            .run_system_cached_with(shader_property::set_property, &property)
             .unwrap()?;
         if !handled {
             app.world_mut()
-                .run_system_cached_with(material::set_property, (entity, name, value))
+                .run_system_cached_with(material::set_property, property)
                 .unwrap()?;
         }
         access::dependencies_changed(app.world_mut());
@@ -3062,7 +3070,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
         let ready = |app: &mut App| {
             app.sub_app_mut(bevy::render::RenderApp)
                 .world_mut()
-                .run_system_cached_with(compute::check, kernel.clone())
+                .run_system_cached_with(compute::check, &kernel)
                 .unwrap()
         };
         let mut queued = plan == access::Plan::Ordered;

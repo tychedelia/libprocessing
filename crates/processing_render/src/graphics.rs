@@ -1265,7 +1265,6 @@ pub(crate) fn publish_read(
     let world = app.world();
     let mut behind: Vec<Entity> = reads
         .entities()
-        .into_iter()
         .filter_map(|read| {
             if world.get::<GraphicsSurface>(read).is_some() {
                 Some(read)

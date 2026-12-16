@@ -323,28 +323,28 @@ fn require_read_only_storage(
 
 /// Sets a compute or filter parameter, returning whether `entity` is either.
 pub fn set_property(
-    In((entity, name, value)): In<(Entity, String, ShaderValue)>,
+    InRef((entity, name, value)): InRef<(Entity, String, ShaderValue)>,
     mut computes: Query<(&mut Compute, &mut ShaderBindings)>,
     mut filters: Query<(&mut Filter, &mut ShaderBindings), Without<Compute>>,
     bindable: Bindable,
 ) -> ProcessingResult<bool> {
-    if let Ok((mut compute, mut tracked)) = computes.get_mut(entity) {
+    if let Ok((mut compute, mut tracked)) = computes.get_mut(*entity) {
         let assignment = Assignment::resolve(
             &mut compute.bypass_change_detection().shader,
             Target::Compute,
-            &name,
-            &value,
+            name,
+            value,
             &bindable,
         )?;
         assignment.commit_to_compute(&mut compute, &mut tracked);
         return Ok(true);
     }
-    if let Ok((mut filter, mut tracked)) = filters.get_mut(entity) {
+    if let Ok((mut filter, mut tracked)) = filters.get_mut(*entity) {
         let assignment = Assignment::resolve(
             &mut filter.bypass_change_detection().shader,
             Target::Filter,
-            &name,
-            &value,
+            name,
+            value,
             &bindable,
         )?;
         assignment.commit_to_shader(&mut filter.shader, &mut tracked);

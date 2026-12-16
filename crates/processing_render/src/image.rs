@@ -1218,17 +1218,17 @@ pub fn flush_uploads(app: &mut App) -> ProcessingResult<()> {
 
 /// Whether a CPU write to `entity` must go through `queue_cpu_writes`.
 pub fn before_cpu_write(app: &mut App, entity: Entity) -> ProcessingResult<bool> {
-    let handle = app
+    let id = app
         .world()
         .get::<Image>(entity)
         .ok_or(ProcessingError::ImageNotFound)?
         .handle
-        .clone();
+        .id();
     let prepared = app
         .sub_app(RenderApp)
         .world()
         .resource::<RenderAssets<GpuImage>>()
-        .get(&handle)
+        .get(id)
         .is_some();
     match access::write(app, entity, prepared)? {
         access::Plan::Now => Ok(false),

@@ -14,7 +14,6 @@ pub use plan::{
 pub use queued::QueuedAccess;
 pub(crate) use queued::queue_pass;
 pub(crate) use recorded::{
-    ClosedUsers, CommandBuffers, close_readers, close_writers, dependencies_changed,
-    forget_closed_users,
+    ClosedUsers, close_readers, close_writers, dependencies_changed, forget_closed_users,
 };
 pub use recorded::{close_dependencies, close_graphics_users};
