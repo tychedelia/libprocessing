@@ -35,7 +35,10 @@ fn run(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
 /// Destroys `entity` now, or once no recorded or queued work uses it.
 pub fn request(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
     if crate::access::in_use(world, entity) {
-        world.entity_mut(entity).insert(PendingDestroy(kind));
+        let mut entity = world.entity_mut(entity);
+        if !entity.contains::<PendingDestroy>() {
+            entity.insert(PendingDestroy(kind));
+        }
         Ok(())
     } else {
         run(world, entity, kind)
@@ -50,7 +53,8 @@ pub fn run_pending(world: &mut World) {
         .map(|(entity, pending)| (entity, pending.0))
         .collect();
     for (entity, kind) in pending {
-        if crate::access::in_use(world, entity) {
+        // an earlier destroy in this pass can despawn what it owned
+        if world.get::<PendingDestroy>(entity).is_none() || crate::access::in_use(world, entity) {
             continue;
         }
         world.entity_mut(entity).remove::<PendingDestroy>();
@@ -98,6 +102,23 @@ mod tests {
 
         world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
         assert!(!crate::access::in_use(&mut world, thing));
+    }
+
+    #[test]
+    fn a_pending_destroy_waits_then_runs() {
+        let mut world = world();
+        let thing = world.spawn(Thing).id();
+        let mut buffer = CommandBuffer::new();
+        buffer.push(DrawCommand::Geometry(thing));
+        let graphics = world.spawn(buffer).id();
+
+        request(&mut world, thing, DestroyKind::Buffer).unwrap();
+        run_pending(&mut world);
+        assert!(world.get_entity(thing).is_ok());
+
+        world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
+        run_pending(&mut world);
+        assert!(world.get_entity(thing).is_err());
     }
 
     #[test]

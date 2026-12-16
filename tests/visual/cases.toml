@@ -352,3 +352,9 @@ frame = 3
 name = "py_blend_graphics_after_set"
 python = "Demos/Tests/blend_graphics_after_set.py"
 frame = 3
+
+# graphics whose carried style samples each other publish once each
+[[case]]
+name = "py_graphics_sample_each_other"
+python = "Demos/Tests/graphics_sample_each_other.py"
+frame = 3

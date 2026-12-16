@@ -1205,7 +1205,14 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
     if has_commands(app, graphics) {
         return Ok(());
     }
+    // removed before recursing so graphics that sample each other publish once
+    app.world_mut()
+        .entity_mut(graphics)
+        .remove::<NeedsPublish>();
     upload_dirty(app, graphics)?;
+    app.world_mut()
+        .entity_mut(graphics)
+        .remove::<NeedsPublish>();
     app.world_mut().entity_mut(graphics).insert(Present);
     let result = process(app, graphics);
     app.world_mut().entity_mut(graphics).remove::<Present>();
