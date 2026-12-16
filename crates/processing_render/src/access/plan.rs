@@ -215,7 +215,7 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<(Plan, AccessSet)> {
             .get::<crate::graphics::SurfaceOwner>(entity)
             .is_some_and(|owner| {
                 world
-                    .get::<crate::graphics::Queued>(owner.graphics())
+                    .get::<crate::graphics::PassCounts>(owner.graphics())
                     .is_some()
             })
     });
@@ -268,7 +268,7 @@ pub fn in_use(world: &mut World, entity: Entity) -> bool {
     owned.dedup();
     // a graphics still drawing renders into what it owns
     let drawing = owned.iter().any(|&entity| {
-        world.get::<crate::graphics::Queued>(entity).is_some()
+        world.get::<crate::graphics::PassCounts>(entity).is_some()
             || world
                 .get::<crate::render::command::CommandBuffer>(entity)
                 .is_some_and(|buffer| !buffer.commands.is_empty())

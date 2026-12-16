@@ -24,7 +24,7 @@ use bevy::{
     },
 };
 
-use crate::{compute::KernelDispatch, graphics::Queued};
+use crate::compute::KernelDispatch;
 
 pub struct ComputeCameraPlugin;
 
@@ -131,15 +131,8 @@ fn camera(world: &mut World) -> Entity {
             camera
         }
     };
-    let order = world
-        .resource_mut::<crate::graphics::QueueOrder>()
-        .advance();
-    if let Some(mut camera) = world.get_mut::<Camera>(camera) {
-        camera.order = order;
-    }
-    world
-        .entity_mut(camera)
-        .insert((QueuedCompute::default(), Queued));
+    let order = crate::graphics::enqueue_camera(world, camera);
+    world.entity_mut(camera).insert(QueuedCompute::default());
     let mut cameras = world.resource_mut::<ComputeCameras>();
     cameras.used += 1;
     cameras.open = Some((camera, order));

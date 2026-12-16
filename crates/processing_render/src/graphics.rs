@@ -219,10 +219,6 @@ pub struct SegmentOf(pub Entity);
 #[relationship_target(relationship = SegmentOf, linked_spawn)]
 pub struct Segments(Vec<Entity>);
 
-/// How many of a graphics' segments are queued for the next update.
-#[derive(Component)]
-pub struct QueuedSegments(usize);
-
 /// A camera that runs one filter over its graphics' canvas, ordered among the graphics' segments.
 #[derive(Component)]
 #[relationship(relationship_target = FilterSegments)]
@@ -232,9 +228,18 @@ pub struct FilterSegmentOf(pub Entity);
 #[relationship_target(relationship = FilterSegmentOf, linked_spawn)]
 pub struct FilterSegments(Vec<Entity>);
 
-/// How many of a graphics' filter segments are queued for the next update.
-#[derive(Component)]
-pub struct QueuedFilters(usize);
+/// The draw and filter passes a graphics has queued for the next update.
+#[derive(Component, Default, Clone, Copy)]
+pub struct PassCounts {
+    segments: usize,
+    filters: usize,
+}
+
+impl PassCounts {
+    fn total(self) -> usize {
+        self.segments + self.filters
+    }
+}
 
 /// The graphics a pass closes and the segment it draws into.
 #[derive(Clone, Copy)]
@@ -1034,7 +1039,7 @@ pub fn screen_point(world: &mut World, entity: Entity, point: Vec3) -> Result<Ve
     ))
 }
 
-/// A graphics whose drawn commands wait for the next update to render.
+/// A camera that renders in the next update.
 #[derive(Component)]
 pub struct Queued;
 
@@ -1074,7 +1079,17 @@ pub fn anything_queued(world: &mut World) -> bool {
 }
 
 fn is_queued(app: &App, entity: Entity) -> bool {
-    app.world().entity(entity).contains::<Queued>()
+    app.world().entity(entity).contains::<PassCounts>()
+}
+
+/// Gives `camera` the next place in the frame order and queues it, returning its order.
+pub(crate) fn enqueue_camera(world: &mut World, camera: Entity) -> isize {
+    let order = world.resource_mut::<QueueOrder>().advance();
+    if let Some(mut camera) = world.get_mut::<Camera>(camera) {
+        camera.order = order;
+    }
+    world.entity_mut(camera).insert(Queued);
+    order
 }
 
 /// Graphics closing their users before their own pass, which a user drawing them back must not
@@ -1120,20 +1135,21 @@ pub fn close(app: &mut App, entity: Entity) -> Result<()> {
 /// Passes a graphics can queue before an update renders them.
 const MAX_QUEUED_SEGMENTS: usize = 64;
 
-fn queued_segments(world: &World, entity: Entity) -> Result<usize> {
+fn pass_counts(world: &World, entity: Entity) -> Result<PassCounts> {
     Ok(world
         .get_entity(entity)
         .map_err(|_| ProcessingError::GraphicsNotFound)?
-        .get::<QueuedSegments>()
-        .map_or(0, |queued| queued.0))
+        .get::<PassCounts>()
+        .copied()
+        .unwrap_or_default())
 }
 
-/// Draw and filter passes a graphics has queued.
-fn queued_passes(world: &World, entity: Entity) -> Result<usize> {
-    let filters = world
-        .get::<QueuedFilters>(entity)
-        .map_or(0, |queued| queued.0);
-    Ok(queued_segments(world, entity)? + filters)
+/// Renders what `graphics` has queued if it can't queue another pass.
+fn make_room(app: &mut App, graphics: Entity) -> Result<()> {
+    if pass_counts(app.world(), graphics)?.total() >= MAX_QUEUED_SEGMENTS {
+        pump(app);
+    }
+    Ok(())
 }
 
 fn process(app: &mut App, entity: Entity) -> Result<()> {
@@ -1150,21 +1166,19 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     let world = app.world_mut();
     let presents = world.entity(entity).contains::<Present>();
     if presents {
-        world.entity_mut(entity).remove::<Unpublished>();
+        world.entity_mut(entity).remove::<NeedsPublish>();
     }
     let mut carried = Vec::new();
     crate::access::carried(world, entity, |read| carried.push(read));
-    let index = queued_segments(world, entity)?;
-    let segment = segment(world, entity, index);
+    let mut counts = pass_counts(world, entity)?;
+    let segment = segment(world, entity, counts.segments);
     sync_segment(world, entity, segment);
     let patches = take_patches(world, entity)?;
     world.entity_mut(segment).insert(patches);
     crate::render::share_draw_transients(world, entity, segment);
-    let order = { world.resource_mut::<QueueOrder>().advance() };
-    if let Some(mut camera) = world.get_mut::<Camera>(segment) {
-        camera.order = order;
-    }
-    world.entity_mut(entity).insert(QueuedSegments(index + 1));
+    enqueue_camera(world, segment);
+    counts.segments += 1;
+    world.entity_mut(entity).insert(counts);
     world
         .run_system_cached_with(crate::render::clear_flush_transients, segment)
         .unwrap();
@@ -1177,8 +1191,6 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
             },
         )
         .unwrap();
-    world.entity_mut(entity).insert(Queued);
-    world.entity_mut(segment).insert(Queued);
     crate::access::queue_pass(world, entity, carried, presents);
     crate::access::dependencies_changed(world);
     Ok(())
@@ -1186,17 +1198,14 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
 
 /// A graphics whose texture was written outside a pass, so its output is behind it.
 #[derive(Component)]
-pub struct Unpublished;
+pub struct NeedsPublish;
 
 /// Queues an empty pass of `graphics` that brings its output up to its texture.
 fn publish(app: &mut App, graphics: Entity) -> Result<()> {
     if has_commands(app, graphics) {
         return Ok(());
     }
-    app.world_mut().entity_mut(graphics).remove::<Unpublished>();
     upload_dirty(app, graphics)?;
-    app.world_mut().entity_mut(graphics).remove::<Unpublished>();
-    make_room(app, graphics)?;
     app.world_mut().entity_mut(graphics).insert(Present);
     let result = process(app, graphics);
     app.world_mut().entity_mut(graphics).remove::<Present>();
@@ -1221,7 +1230,7 @@ pub(crate) fn publish_read(
             }
         })
         .filter(|&graphics| {
-            Some(graphics) != reader && world.get::<Unpublished>(graphics).is_some()
+            Some(graphics) != reader && world.get::<NeedsPublish>(graphics).is_some()
         })
         .collect();
     behind.sort();
@@ -1232,27 +1241,22 @@ pub(crate) fn publish_read(
     Ok(())
 }
 
-/// Renders what `graphics` has queued if it can't queue another pass.
-pub(crate) fn make_room(app: &mut App, graphics: Entity) -> Result<()> {
-    if queued_passes(app.world(), graphics)? >= MAX_QUEUED_SEGMENTS {
-        pump(app);
-    }
-    Ok(())
-}
-
-/// Queues `filter` to run over `graphics` after its passes queued so far; call `make_room` first.
+/// Queues `filter`, which reads and writes `access`, to run over `graphics` after its passes so far.
 pub(crate) fn queue_filter(
     app: &mut App,
     graphics: Entity,
     filter: crate::render::filter::QueuedFilter,
+    access: &crate::access::AccessSet,
 ) -> Result<()> {
+    make_room(app, graphics)?;
     let world = app.world_mut();
-    let index = world
-        .get::<QueuedFilters>(graphics)
-        .map_or(0, |queued| queued.0);
+    world
+        .resource_mut::<crate::access::QueuedAccess>()
+        .record(access);
+    let mut counts = pass_counts(world, graphics)?;
     let camera = match world
         .get::<FilterSegments>(graphics)
-        .and_then(|cameras| cameras.0.get(index))
+        .and_then(|cameras| cameras.0.get(counts.filters))
     {
         Some(&camera) => camera,
         None => {
@@ -1274,28 +1278,30 @@ pub(crate) fn queue_filter(
             camera.id()
         }
     };
-    fn copy<C: Component + Clone>(world: &mut World, from: Entity, to: Entity) {
-        match world.get::<C>(from).cloned() {
-            Some(component) => {
-                world.entity_mut(to).insert(component);
-            }
-            None => {
-                world.entity_mut(to).remove::<C>();
-            }
+    sync_target(world, graphics, camera);
+    enqueue_camera(world, camera);
+    world.entity_mut(camera).insert(filter);
+    counts.filters += 1;
+    world.entity_mut(graphics).insert((counts, NeedsPublish));
+    Ok(())
+}
+
+fn copy<C: Component + Clone>(world: &mut World, from: Entity, to: Entity) {
+    match world.get::<C>(from).cloned() {
+        Some(component) => {
+            world.entity_mut(to).insert(component);
+        }
+        None => {
+            world.entity_mut(to).remove::<C>();
         }
     }
+}
+
+/// Gives a camera rendering into `graphics` its target and texture settings.
+fn sync_target(world: &mut World, graphics: Entity, camera: Entity) {
     copy::<RenderTarget>(world, graphics, camera);
     copy::<Hdr>(world, graphics, camera);
     copy::<CameraMainTextureUsages>(world, graphics, camera);
-    let order = { world.resource_mut::<QueueOrder>().advance() };
-    if let Some(mut camera) = world.get_mut::<Camera>(camera) {
-        camera.order = order;
-    }
-    world.entity_mut(camera).insert((filter, Queued));
-    world
-        .entity_mut(graphics)
-        .insert((Queued, QueuedFilters(index + 1), Unpublished));
-    Ok(())
 }
 
 /// The graphics' `index`th segment camera, made on first use.
@@ -1325,27 +1331,15 @@ fn segment(world: &mut World, graphics: Entity, index: usize) -> Entity {
 
 /// Gives a segment the view and camera settings the graphics has now.
 fn sync_segment(world: &mut World, graphics: Entity, segment: Entity) {
-    fn copy<C: Component + Clone>(world: &mut World, from: Entity, to: Entity) {
-        match world.get::<C>(from).cloned() {
-            Some(component) => {
-                world.entity_mut(to).insert(component);
-            }
-            None => {
-                world.entity_mut(to).remove::<C>();
-            }
-        }
-    }
+    sync_target(world, graphics, segment);
     copy::<Camera3d>(world, graphics, segment);
     copy::<Camera>(world, graphics, segment);
-    copy::<RenderTarget>(world, graphics, segment);
     copy::<Projection>(world, graphics, segment);
     copy::<Transform>(world, graphics, segment);
     copy::<Tonemapping>(world, graphics, segment);
     copy::<DebandDither>(world, graphics, segment);
-    copy::<CameraMainTextureUsages>(world, graphics, segment);
     copy::<Msaa>(world, graphics, segment);
     copy::<ClusterConfig>(world, graphics, segment);
-    copy::<Hdr>(world, graphics, segment);
     copy::<Bloom>(world, graphics, segment);
 }
 
@@ -1450,8 +1444,8 @@ fn take_patches(world: &mut World, graphics: Entity) -> Result<CanvasPatches> {
 
 /// The output of `graphics` no longer shows its canvas.
 fn mark_unpublished(world: &mut World, graphics: Entity) {
-    if world.get::<Unpublished>(graphics).is_none() {
-        world.entity_mut(graphics).insert(Unpublished);
+    if world.get::<NeedsPublish>(graphics).is_none() {
+        world.entity_mut(graphics).insert(NeedsPublish);
     }
 }
 

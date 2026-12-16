@@ -296,13 +296,9 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
     let mut access = crate::access::AccessSet::using(app.world(), filter);
     crate::graphics::publish_read(app, Some(graphics), &access)?;
     crate::access::close_dependencies(app, &access)?;
-    crate::graphics::make_room(app, graphics)?;
     let pass = prepare(app, filter, format, size)?;
     access.canvas(graphics);
-    app.world_mut()
-        .resource_mut::<crate::access::QueuedAccess>()
-        .record(&access);
-    crate::graphics::queue_filter(app, graphics, QueuedFilter(pass))
+    crate::graphics::queue_filter(app, graphics, QueuedFilter(pass), &access)
 }
 
 /// Runs a filter over an image's own pixels

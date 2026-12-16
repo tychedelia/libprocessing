@@ -1701,22 +1701,21 @@ pub fn flush_draw_commands(
 }
 
 /// A graphics' passes render through its segment cameras, never its own.
-pub fn activate_cameras(
-    mut cameras: Query<(&mut Camera, Has<Queued>, Has<crate::graphics::Graphics>)>,
-) {
-    for (mut camera, queued, graphics) in cameras.iter_mut() {
-        camera.is_active = queued && !graphics;
+pub fn activate_cameras(mut cameras: Query<(&mut Camera, Has<Queued>)>) {
+    for (mut camera, queued) in cameras.iter_mut() {
+        camera.is_active = queued;
     }
 }
 
 /// Every queued pass renders in this update.
-pub fn unqueue(mut commands: Commands, queued: Query<Entity, With<Queued>>) {
+pub fn unqueue(
+    mut commands: Commands,
+    queued: Query<Entity, Or<(With<Queued>, With<crate::graphics::PassCounts>)>>,
+) {
     for entity in &queued {
-        commands.entity(entity).remove::<(
-            Queued,
-            crate::graphics::QueuedSegments,
-            crate::graphics::QueuedFilters,
-        )>();
+        commands
+            .entity(entity)
+            .remove::<(Queued, crate::graphics::PassCounts)>();
     }
 }
 
