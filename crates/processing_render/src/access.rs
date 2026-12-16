@@ -186,7 +186,7 @@ fn standard_base(world: &World, entity: Entity) -> Option<&StandardMaterial> {
         .map(|material| &material.base)
 }
 
-/// The entities the style `graphics` carries uses at render, though no command names them.
+/// Resources held by the style stack of `graphics`.
 pub fn carried(world: &World, graphics: Entity, mut f: impl FnMut(Entity)) {
     let Some(state) = world.get::<crate::render::RenderState>(graphics) else {
         return;
@@ -251,7 +251,7 @@ impl Access {
     }
 }
 
-/// Call before changing material `entity`: queued work keeps the material as it is now.
+/// Snapshots material `entity` if queued work uses it.
 pub fn edit_material(app: &mut App, entity: Entity) -> Result<()> {
     if conflicts(app, &[], &[entity])?.any() {
         crate::material::snapshot(app.world_mut(), entity)?;
@@ -260,7 +260,7 @@ pub fn edit_material(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Call before changing the mesh of geometry `entity`: queued work keeps the mesh as it is now.
+/// Snapshots the mesh of geometry `entity` if queued work uses it.
 pub fn edit_mesh(app: &mut App, entity: Entity) -> Result<()> {
     if !conflicts(app, &[], &[entity])?.any() {
         return Ok(());
@@ -288,20 +288,18 @@ pub fn edit_mesh(app: &mut App, entity: Entity) -> Result<()> {
 pub enum WritePlan {
     /// Nothing queued touches it: write now.
     Now,
-    /// Queued work touches it: write after that work, in the next update. `after_gpu_writes` when
-    /// queued work may also write it, so its CPU copy can't stand in for the parts not written.
+    /// Queued after the work using it; `after_gpu_writes` when that work may write it too.
     Ordered { after_gpu_writes: bool },
-    /// Queued work touches it and the write can't be ordered: render that work first.
+    /// The work using it renders first.
     Pump,
 }
 
-/// Call before writing `entity` on the GPU; `orderable` if the write can run as ordered work.
+/// Plans a GPU write to `entity`.
 pub fn write(app: &mut App, entity: Entity, orderable: bool) -> Result<WritePlan> {
     work(app, &[], &[entity], orderable)
 }
 
-/// Call before GPU work that reads `reads` and writes `writes`; `orderable` if it can run as
-/// ordered work.
+/// Plans GPU work reading `reads` and writing `writes`.
 pub fn work(
     app: &mut App,
     reads: &[Entity],
@@ -332,8 +330,7 @@ fn plan(conflicts: Conflicts, orderable: bool, after_gpu_writes: bool) -> WriteP
     }
 }
 
-/// Call before reading `entity` back to the CPU: true if queued work has to render first. Queued
-/// GPU writes always do; copies of CPU data only when `current` says the CPU copy isn't current.
+/// Whether queued work must render before `entity` is read back.
 pub fn read(app: &mut App, entity: Entity, current: impl FnOnce(&World) -> bool) -> Result<bool> {
     let conflicts = conflicts(app, &[entity], &[])?;
     if !conflicts.writers {
@@ -347,8 +344,7 @@ pub fn read(app: &mut App, entity: Entity, current: impl FnOnce(&World) -> bool)
     Ok(computed || !current(world))
 }
 
-/// Call before recording an instanced draw of `particles`: their instances are packed before any
-/// camera runs, so queued work writing them renders first.
+/// Renders queued writers of `particles` before an instanced draw, since packing precedes cameras.
 pub fn prepared_read(app: &mut App, particles: Entity) -> Result<()> {
     crate::uses::close_writers(app, particles)?;
     let world = app.world();
@@ -404,8 +400,7 @@ pub fn dispatch(app: &mut App, shader: Entity) -> Result<WritePlan> {
     Ok(plan(conflicts, true, conflicts.writers))
 }
 
-/// Call before changing what queued work binds of `entity` (its size, sampler, or buffers): work that
-/// uses it renders first.
+/// Renders queued work using `entity` before its size, sampler or buffers change.
 pub fn structural(app: &mut App, entity: Entity) -> Result<()> {
     if conflicts(app, &[], &[entity])?.any() {
         crate::graphics::pump(app);
@@ -415,8 +410,7 @@ pub fn structural(app: &mut App, entity: Entity) -> Result<()> {
     Ok(())
 }
 
-/// Call before moving `entity`: a graphics' view is read when its pass closes, anything else's when
-/// draws of it close.
+/// Closes recorded draws that read the transform of `entity`.
 pub fn moved(app: &mut App, entity: Entity) -> Result<()> {
     if app
         .world()
@@ -429,7 +423,7 @@ pub fn moved(app: &mut App, entity: Entity) -> Result<()> {
     }
 }
 
-/// Call before changing what recorded draws of `entity` read when their pass closes.
+/// Closes recorded draws of `entity`.
 pub fn close_users(app: &mut App, entity: Entity) -> Result<()> {
     crate::uses::close_writers_and_users(app, entity)
 }

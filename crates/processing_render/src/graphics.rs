@@ -10,6 +10,7 @@ use bevy::{
         RenderTarget, visibility::RenderLayers,
     },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    ecs::entity::EntityHashSet,
     ecs::query::QueryEntityError,
     light::cluster::ClusterConfig,
     math::{Mat4, Vec3A, Vec4},
@@ -29,7 +30,6 @@ use bevy::{
 };
 
 use crate::{
-    Flush,
     image::{Image, create_readback_buffer, pixel_size, pixels_to_bytes},
     render::{
         BATCH_INDEX_STEP, DrawTransients, RenderState,
@@ -236,9 +236,12 @@ pub struct FilterSegments(Vec<Entity>);
 #[derive(Component)]
 pub struct QueuedFilters(usize);
 
-/// The segment the closing pass of a graphics draws into.
-#[derive(Component)]
-pub struct FlushInto(pub Entity);
+/// The graphics a pass closes and the segment it draws into.
+#[derive(Clone, Copy)]
+pub struct PassInput {
+    pub graphics: Entity,
+    pub segment: Entity,
+}
 
 macro_rules! graphics_mut {
     ($app:expr, $entity:expr) => {
@@ -1074,24 +1077,26 @@ fn is_queued(app: &App, entity: Entity) -> bool {
     app.world().entity(entity).contains::<Queued>()
 }
 
-/// A graphics closing its users before its own pass, which a user drawing it back must not reopen.
-#[derive(Component)]
-struct Closing;
+/// Graphics closing their users before their own pass, which a user drawing them back must not
+/// reopen.
+#[derive(Resource, Default)]
+struct Closing(EntityHashSet);
 
 /// Turns the commands drawn so far into this graphics' pass, rendered by the next update.
 pub fn close(app: &mut App, entity: Entity) -> Result<()> {
-    if app
-        .world()
+    app.world()
         .get_entity(entity)
-        .map_err(|_| ProcessingError::GraphicsNotFound)?
-        .contains::<Closing>()
+        .map_err(|_| ProcessingError::GraphicsNotFound)?;
+    if !app
+        .world_mut()
+        .get_resource_or_insert_with(Closing::default)
+        .0
+        .insert(entity)
     {
         return Ok(());
     }
-    app.world_mut().entity_mut(entity).insert(Closing);
-    // draws of this graphics recorded elsewhere sample what it holds now
     let users = crate::uses::close_graphics_users(app, entity);
-    app.world_mut().entity_mut(entity).remove::<Closing>();
+    app.world_mut().resource_mut::<Closing>().0.remove(&entity);
     users?;
     upload_dirty(app, entity)?;
     let presents = app.world().entity(entity).contains::<Present>();
@@ -1157,19 +1162,20 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
     if let Some(mut camera) = world.get_mut::<Camera>(segment) {
         camera.order = order;
     }
+    world.entity_mut(entity).insert(QueuedSegments(index + 1));
     world
-        .entity_mut(entity)
-        .insert((Flush, FlushInto(segment), QueuedSegments(index + 1)));
-    world
-        .run_system_cached(crate::render::clear_flush_transients)
+        .run_system_cached_with(crate::render::clear_flush_transients, segment)
         .unwrap();
     world
-        .run_system_cached(crate::render::flush_draw_commands)
+        .run_system_cached_with(
+            crate::render::flush_draw_commands,
+            PassInput {
+                graphics: entity,
+                segment,
+            },
+        )
         .unwrap();
-    world
-        .entity_mut(entity)
-        .remove::<(Flush, FlushInto)>()
-        .insert(Queued);
+    world.entity_mut(entity).insert(Queued);
     world.entity_mut(segment).insert(Queued);
     crate::uses::queue(world, entity, carried, presents);
     crate::uses::dependencies_changed(world);
@@ -1182,7 +1188,6 @@ pub struct Unpublished;
 
 /// Queues an empty pass of `graphics` that brings its output up to its texture.
 fn publish(app: &mut App, graphics: Entity) -> Result<()> {
-    // a graphics in the middle of a draw has nothing finished to show yet
     if has_commands(app, graphics) {
         return Ok(());
     }

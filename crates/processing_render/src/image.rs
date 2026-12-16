@@ -1197,7 +1197,7 @@ pub fn flush_uploads(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Call before a CPU write to `entity`; true means it must go through `queue_cpu_writes`.
+/// Whether a CPU write to `entity` must go through `queue_cpu_writes`.
 pub fn before_cpu_write(app: &mut App, entity: Entity) -> Result<bool> {
     let handle = app
         .world()

@@ -38,7 +38,6 @@ use style::{Fill, StyleStack};
 use transform::TransformStack;
 
 use crate::{
-    Flush,
     geometry::{Edges, Geometry},
     gltf::GltfNodeTransform,
     graphics::Queued,
@@ -302,20 +301,17 @@ impl Default for RenderState {
 }
 
 pub fn flush_draw_commands(
+    In(pass): In<crate::graphics::PassInput>,
     mut res: RenderResources,
-    mut graphics: Query<
-        (
-            Entity,
-            &mut CommandBuffer,
-            &mut RenderState,
-            Has<crate::graphics::Present>,
-            Option<&RenderTarget>,
-            &crate::color::ColorMode,
-            &Transform,
-            &crate::graphics::FlushInto,
-        ),
-        With<Flush>,
-    >,
+    mut graphics: Query<(
+        Entity,
+        &mut CommandBuffer,
+        &mut RenderState,
+        Has<crate::graphics::Present>,
+        Option<&RenderTarget>,
+        &crate::color::ColorMode,
+        &Transform,
+    )>,
     mut segments: Query<
         (
             &RenderLayers,
@@ -346,18 +342,13 @@ pub fn flush_draw_commands(
     let materials_changed = res.materials.is_changed();
     res.pbr_variants.begin(materials_changed, &res.materials);
 
-    for (
-        graphics_entity,
-        mut cmd_buffer,
-        mut state,
-        presents,
-        target,
-        color_mode,
-        view,
-        crate::graphics::FlushInto(segment),
-    ) in graphics.iter_mut()
-    {
-        let segment = *segment;
+    'pass: {
+        let Ok((graphics_entity, mut cmd_buffer, mut state, presents, target, color_mode, view)) =
+            graphics.get_mut(pass.graphics)
+        else {
+            break 'pass;
+        };
+        let segment = pass.segment;
         let Ok((
             render_layers,
             mut camera,
@@ -367,7 +358,7 @@ pub fn flush_draw_commands(
             mut batch_pool,
         )) = segments.get_mut(segment)
         else {
-            continue;
+            break 'pass;
         };
         background_blit.0 = None;
         pool.begin(&mut res.commands, render_layers);
@@ -1299,7 +1290,6 @@ pub fn flush_draw_commands(
                                     warn!("Could not find material for entity {:?}", mat_entity);
                                     continue;
                                 };
-                                // a particle's tag is not a fill
                                 material_variant(
                                     &mut res,
                                     &untyped.0,
@@ -1732,17 +1722,12 @@ pub fn unqueue(mut commands: Commands, queued: Query<Entity, With<Queued>>) {
 
 /// Despawns what a segment drew last time before a pass closes into it.
 pub fn clear_flush_transients(
+    In(segment): In<Entity>,
     mut commands: Commands,
-    closing: Query<&crate::graphics::FlushInto, With<Flush>>,
     transients: Query<&FlushTransients>,
 ) {
-    for transients in transients
-        .iter_many(closing.iter().map(|into| into.0))
-        .flatten()
-    {
-        for &entity in transients.0.iter() {
-            commands.entity(entity).despawn();
-        }
+    for &entity in transients.get(segment).into_iter().flat_map(|t| t.0.iter()) {
+        commands.entity(entity).despawn();
     }
 }
 
@@ -1831,7 +1816,6 @@ fn spawn_mesh(
         }
     };
 
-    // the vertices carry the fill
     let tag = takes_fill.then_some(WHITE_FILL);
     batch.batch_pool.draw(
         &mut res.commands,

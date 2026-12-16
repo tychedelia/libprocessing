@@ -3,8 +3,7 @@ use processing_core::error::Result;
 
 use crate::render::command::{CommandBuffer, Read};
 
-/// The entities a material reads besides its own asset, by uniform name, and whether its shader can
-/// write them.
+/// Entities bound to a shader by binding name, and whether it writes them.
 #[derive(Component, Default)]
 pub struct MaterialBindings(HashMap<String, (Vec<Entity>, bool)>);
 
@@ -114,7 +113,7 @@ impl FromWorld for CommandBuffers {
     }
 }
 
-/// The graphics but `except` whose recorded commands use `entity`, or write it when `writes_only`.
+/// Graphics other than `except` whose recorded commands use, or with `writes_only` write, `entity`.
 fn users(
     world: &mut World,
     entity: Entity,
@@ -196,8 +195,7 @@ fn canvas_owner(world: &World, entity: Entity) -> Option<Entity> {
         .map(crate::graphics::SurfaceOwner::graphics)
 }
 
-/// Closes recorded draws of other graphics that sample `graphics` or its output, once until
-/// recorded dependencies change.
+/// Closes recorded draws of other graphics that sample `graphics` or its output.
 pub(crate) fn close_readers(app: &mut App, graphics: Entity) -> Result<()> {
     let surface = app
         .world()

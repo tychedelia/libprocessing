@@ -1504,12 +1504,10 @@ mod tests {
         masked.mask = Some(0.5);
         apply_mask(&mut masked);
         assert_eq!(cutoff(&masked), Some(0.5));
-        // no mask cuts nothing
         masked.mask = None;
         apply_mask(&mut masked);
         assert_eq!(cutoff(&masked), Some(0.0));
 
-        // a shader that never asks is left alone
         let mut plain = material();
         plain.mask = Some(0.5);
         apply_mask(&mut plain);

@@ -216,7 +216,7 @@ fn joinable(world: &World, entity: Entity) -> bool {
             .is_some_and(|queued| queued.0.len() == index + 1)
 }
 
-/// Call before the CPU copy of `entity` changes; stages an open write the change can't join.
+/// Stages the open write of `entity` unless the next write can join it.
 pub fn seal(app: &mut App, entity: Entity) {
     let world = app.world_mut();
     if joinable(world, entity) {

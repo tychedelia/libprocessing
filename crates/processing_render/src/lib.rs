@@ -68,9 +68,6 @@ use processing_core::error;
 use crate::geometry::{AttributeFormat, AttributeValue};
 use crate::render::command::DrawCommand;
 
-#[derive(Component)]
-pub struct Flush;
-
 /// Registers one of the renderer's own shaders under `$handle` while the app is built.
 macro_rules! internal_shader {
     ($app:expr, $handle:expr, $path:literal) => {{
@@ -746,7 +743,6 @@ pub fn renderer_info() -> error::Result<RendererInfo> {
 /// Destroy the graphics surface and free its resources.
 pub fn graphics_destroy(graphics_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        // what it drew but never finished is dropped with it
         if let Some(mut buffer) = app
             .world_mut()
             .get_mut::<render::command::CommandBuffer>(graphics_entity)
@@ -3152,7 +3148,6 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 error::ProcessingError::PipelineNotReady(_)
                 | error::ProcessingError::ResourceNotReady(_),
             ) => {
-                // the pump renders the queued work, so the kernel runs directly
                 graphics::pump(app);
                 queued = false;
                 ready(app)?;

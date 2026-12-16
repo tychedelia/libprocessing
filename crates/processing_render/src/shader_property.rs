@@ -32,7 +32,6 @@ enum Resource {
     Mesh(MeshBindingRef),
 }
 
-/// What an assignment looks values up in.
 #[derive(SystemParam)]
 pub struct Bindable<'w, 's> {
     buffers: Query<'w, 's, &'static Buffer>,
