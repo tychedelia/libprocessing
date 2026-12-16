@@ -74,10 +74,30 @@ fn ensure_columns(particles_entity: Entity, compute_entity: Entity) -> error::Re
     Ok(())
 }
 
-/// Binds each column the shader declares and records them as this system's.
+/// Binds the shader's columns the sketch hasn't bound itself, recording them as this system's.
 fn bind_columns(compute_entity: Entity, buffers: Vec<(String, Entity)>) -> error::Result<()> {
+    let explicit: HashSet<String> = app_mut(|app| {
+        let compute = app
+            .world()
+            .get::<Compute>(compute_entity)
+            .ok_or(error::ProcessingError::ComputeNotFound)?;
+        Ok(buffers
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| {
+                compute.mesh_bindings.contains_key(name.as_str())
+                    || (compute.shader.buffer_handle(name).is_some()
+                        && !compute.column_bindings.contains(name.as_str()))
+            })
+            .cloned()
+            .collect())
+    })?;
     let mut bound = HashSet::with_capacity(buffers.len());
+    let mut result = Ok(());
     for (name, buf_entity) in buffers {
+        if explicit.contains(&name) {
+            continue;
+        }
         match compute_set(
             compute_entity,
             name.as_str(),
@@ -87,7 +107,10 @@ fn bind_columns(compute_entity: Entity, buffers: Vec<(String, Entity)>) -> error
                 bound.insert(name);
             }
             Err(error::ProcessingError::UnknownShaderProperty(_)) => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
         }
     }
     app_mut(|app| {
@@ -96,7 +119,8 @@ fn bind_columns(compute_entity: Entity, buffers: Vec<(String, Entity)>) -> error
             .ok_or(error::ProcessingError::ComputeNotFound)?
             .column_bindings = bound;
         Ok(())
-    })
+    })?;
+    result
 }
 
 pub fn particles_emit_gpu(

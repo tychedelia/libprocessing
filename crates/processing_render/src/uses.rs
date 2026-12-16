@@ -1,10 +1,7 @@
 use bevy::{ecs::entity::EntityHashSet, platform::collections::HashMap, prelude::*};
 use processing_core::error::Result;
 
-use crate::{
-    render::command::{CommandBuffer, Read},
-    shader_value::ShaderValue,
-};
+use crate::render::command::{CommandBuffer, Read};
 
 /// The entities a material reads besides its own asset, by uniform name, and whether its shader can
 /// write them.
@@ -22,13 +19,13 @@ impl MaterialBindings {
         bindings
     }
 
-    pub fn bind(&mut self, name: &str, value: &ShaderValue, writes: bool) {
-        let mut entities = Vec::new();
-        value.entities(|entity| entities.push(entity));
-        if entities.is_empty() {
-            self.0.remove(name);
-        } else {
-            self.0.insert(name.into(), (entities, writes));
+    pub(crate) fn track(&mut self, tracking: crate::shader_property::Tracking) {
+        for (name, entities, writes) in tracking {
+            if entities.is_empty() {
+                self.0.remove(&name);
+            } else {
+                self.0.insert(name, (entities, writes));
+            }
         }
     }
 

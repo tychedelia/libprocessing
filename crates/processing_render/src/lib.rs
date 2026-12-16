@@ -2475,19 +2475,16 @@ pub fn material_set(
     app_mut(|app| {
         access::edit_material(app, entity)?;
         let name = name.into();
-        app.world_mut()
-            .run_system_cached_with(
-                material::set_property,
-                (entity, name.clone(), value.clone()),
-            )
+        let tracking = app
+            .world_mut()
+            .run_system_cached_with(material::set_property, (entity, name, value))
             .unwrap()?;
-        let writes = access::binding_writes(app.world(), entity, &name, &value);
         if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
             material
                 .entry::<uses::MaterialBindings>()
                 .or_default()
                 .into_mut()
-                .bind(&name, &value, writes);
+                .track(tracking);
         }
         uses::dependencies_changed(app.world_mut());
         Ok(())
@@ -3103,28 +3100,26 @@ pub fn shader_set(
         {
             access::edit_material(app, entity)?;
         }
-        let handled = app
+        let tracking = match app
             .world_mut()
             .run_system_cached_with(
                 shader_property::set_property,
                 (entity, name.clone(), value.clone()),
             )
-            .unwrap()?;
-        if !handled {
-            app.world_mut()
-                .run_system_cached_with(
-                    material::set_property,
-                    (entity, name.clone(), value.clone()),
-                )
-                .unwrap()?;
-        }
-        let writes = access::binding_writes(app.world(), entity, &name, &value);
+            .unwrap()?
+        {
+            Some(tracking) => tracking,
+            None => app
+                .world_mut()
+                .run_system_cached_with(material::set_property, (entity, name, value))
+                .unwrap()?,
+        };
         app.world_mut()
             .entity_mut(entity)
             .entry::<uses::MaterialBindings>()
             .or_default()
             .into_mut()
-            .bind(&name, &value, writes);
+            .track(tracking);
         uses::dependencies_changed(app.world_mut());
         Ok(())
     })

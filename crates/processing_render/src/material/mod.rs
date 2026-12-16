@@ -1,7 +1,6 @@
 pub mod custom;
 pub mod pbr;
 
-use crate::compute;
 use crate::render::command::Blend;
 use crate::render::material::{SOLID, UntypedMaterial, blended_alpha_mode};
 use crate::shader_value::ShaderValue;
@@ -102,9 +101,11 @@ pub fn set_property(
     mut extended_materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, ProcessingMaterial>>>,
     mut particles_materials: ResMut<Assets<crate::particles::material::ParticlesMaterial>>,
     mut custom_materials: ResMut<Assets<custom::CustomMaterial>>,
-    p_buffers: Query<&compute::Buffer>,
-    grids: Query<&crate::particles::grid::Grid>,
-) -> error::Result<()> {
+    bindable: crate::shader_property::Bindable,
+) -> error::Result<crate::shader_property::Tracking> {
+    let mut entities = Vec::new();
+    value.entities(|entity| entities.push(entity));
+    let pbr_tracking = vec![(name.clone(), entities, false)];
     let texture_handle = match &value {
         ShaderValue::Texture(img_entity) => Some(
             images
@@ -128,7 +129,8 @@ pub fn set_property(
         let mut extended = extended_materials
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
-        return pbr::set_property(&mut extended.base, &name, &value, texture_handle);
+        pbr::set_property(&mut extended.base, &name, &value, texture_handle)?;
+        return Ok(pbr_tracking);
     }
 
     if let Ok(handle) = untyped
@@ -139,7 +141,8 @@ pub fn set_property(
         let mut extended = particles_materials
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
-        return pbr::set_property(&mut extended.base, &name, &value, texture_handle);
+        pbr::set_property(&mut extended.base, &name, &value, texture_handle)?;
+        return Ok(pbr_tracking);
     }
 
     if let Ok(handle) = untyped.0.clone().try_typed::<custom::CustomMaterial>() {
@@ -151,12 +154,9 @@ pub fn set_property(
             crate::shader_property::Target::Material,
             &name,
             &value,
-            &p_buffers,
-            &images,
-            &grids,
+            &bindable,
         )?;
-        assignment.commit_to_shader(&mut mat.shader);
-        return Ok(());
+        return Ok(assignment.commit_to_shader(&mut mat.shader));
     }
 
     Err(ProcessingError::MaterialNotFound)

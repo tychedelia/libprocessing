@@ -854,6 +854,12 @@ pub(crate) struct FieldPath {
     field: Option<String>,
 }
 
+impl FieldPath {
+    pub(crate) fn param(&self) -> &str {
+        &self.param
+    }
+}
+
 /// Finds the field `name` sets; `struct.field` names a struct explicitly.
 pub(crate) fn field_path(shader: &mut DynamicShader, name: &str) -> Result<FieldPath> {
     if shader.field_mut(name).is_some() {

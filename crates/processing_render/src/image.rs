@@ -352,6 +352,13 @@ pub fn detach(
     world: &mut World,
     source: &Handle<bevy::image::Image>,
 ) -> Result<Handle<bevy::image::Image>> {
+    let image = drawable_copy(world, source)?;
+    Ok(world
+        .resource_mut::<Assets<bevy::image::Image>>()
+        .add(image))
+}
+
+fn drawable_copy(world: &World, source: &Handle<bevy::image::Image>) -> Result<bevy::image::Image> {
     let mut image = world
         .resource::<Assets<bevy::image::Image>>()
         .get(source)
@@ -367,9 +374,7 @@ pub fn detach(
     if renderable {
         image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
     }
-    Ok(world
-        .resource_mut::<Assets<bevy::image::Image>>()
-        .add(image))
+    Ok(image)
 }
 
 /// Wraps `handle`, which the new image owns from here on.
@@ -531,7 +536,9 @@ fn spawn_loading(world: &mut World, source: Handle<bevy::image::Image>) -> Resul
     Ok(world
         .spawn((
             Image {
-                handle: Handle::default(),
+                handle: world
+                    .resource::<Assets<bevy::image::Image>>()
+                    .reserve_handle(),
                 readback_buffer,
                 texture_format,
                 size: Extent3d {
@@ -553,27 +560,31 @@ fn finish(world: &mut World, entity: Entity) -> Result<bool> {
         return Ok(true);
     };
     let source = source.clone();
-    match world.get_asset_server().load_state(&source) {
-        LoadState::Loaded => {}
-        LoadState::Failed(error) => {
-            world
-                .entity_mut(entity)
-                .remove::<Loading>()
-                .insert(LoadFailed);
-            return Err(ProcessingError::ImageLoadError(error.to_string()));
-        }
+    let result = match world.get_asset_server().load_state(&source) {
+        LoadState::Loaded => finish_loaded(world, entity, source),
+        LoadState::Failed(error) => Err(ProcessingError::ImageLoadError(error.to_string())),
         _ => return Ok(false),
+    };
+    if let Err(error) = result {
+        world
+            .entity_mut(entity)
+            .remove::<Loading>()
+            .insert(LoadFailed);
+        return Err(error);
     }
-    let handle = detach(world, &source)?;
-    world.resource_mut::<RecentSources>().0.push(source);
-    let image = world
-        .resource::<Assets<bevy::image::Image>>()
-        .get(&handle)
-        .ok_or(ProcessingError::ImageNotFound)?;
-    let size = image.texture_descriptor.size;
-    let texture_format = image.texture_descriptor.format;
-    let translucent = image_translucent(image);
-    let coherence = Coherence::of_asset(image);
+    Ok(true)
+}
+
+fn finish_loaded(
+    world: &mut World,
+    entity: Entity,
+    source: Handle<bevy::image::Image>,
+) -> Result<()> {
+    let copy = drawable_copy(world, &source)?;
+    let size = copy.texture_descriptor.size;
+    let texture_format = copy.texture_descriptor.format;
+    let translucent = image_translucent(&copy);
+    let coherence = Coherence::of_asset(&copy);
     let readback_buffer = create_readback_buffer(
         world.resource::<RenderDevice>(),
         size.width,
@@ -581,6 +592,16 @@ fn finish(world: &mut World, entity: Entity) -> Result<bool> {
         texture_format,
         "Image Readback Buffer",
     )?;
+    let handle = world
+        .get::<Image>(entity)
+        .ok_or(ProcessingError::ImageNotFound)?
+        .handle
+        .clone();
+    world
+        .resource_mut::<Assets<bevy::image::Image>>()
+        .insert(handle.id(), copy)
+        .map_err(|error| ProcessingError::ImageLoadError(error.to_string()))?;
+    world.resource_mut::<RecentSources>().0.push(source);
     world.entity_mut(entity).remove::<Loading>().insert(Image {
         handle,
         readback_buffer,
@@ -589,7 +610,7 @@ fn finish(world: &mut World, entity: Entity) -> Result<bool> {
         translucent,
         coherence,
     });
-    Ok(true)
+    Ok(())
 }
 
 /// Gives each requested image its size and pixels once its file has loaded

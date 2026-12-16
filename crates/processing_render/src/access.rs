@@ -5,17 +5,14 @@ use bevy::{
     prelude::*,
     render::storage::ShaderBuffer,
 };
-use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
 use processing_core::error::Result;
 
 use crate::{
     compute::{Buffer, Compute},
     geometry::Geometry,
     image::Image,
-    material::custom::CustomMaterial,
     particles::{Particles, grid::Grid},
-    render::{filter::Filter, material::UntypedMaterial},
-    shader_value::ShaderValue,
+    render::material::UntypedMaterial,
     uses::MaterialBindings,
 };
 
@@ -517,49 +514,6 @@ fn overlap(queued: &QueuedAccess, access: &Access) -> Conflicts {
             .chain(&access.writes)
             .any(|id| queued.writes.contains(id)),
     }
-}
-
-/// Whether binding `value` as `name` on `owner` lets its shader write it.
-pub fn binding_writes(world: &World, owner: Entity, name: &str, value: &ShaderValue) -> bool {
-    let Some(shader) = shader_of(world, owner) else {
-        return false;
-    };
-    match value {
-        ShaderValue::Grid(_) => ["offsets", "sorted"]
-            .iter()
-            .any(|suffix| parameter_writes(shader, &format!("{name}_{suffix}"))),
-        _ => parameter_writes(shader, name),
-    }
-}
-
-fn shader_of(world: &World, owner: Entity) -> Option<&DynamicShader> {
-    if let Some(compute) = world.get::<Compute>(owner) {
-        return Some(&compute.shader);
-    }
-    if let Some(filter) = world.get::<Filter>(owner) {
-        return Some(&filter.shader);
-    }
-    let handle = world
-        .get::<UntypedMaterial>(owner)?
-        .0
-        .clone()
-        .try_typed::<CustomMaterial>()
-        .ok()?;
-    world
-        .resource::<Assets<CustomMaterial>>()
-        .get(&handle)
-        .map(|material| &material.shader)
-}
-
-fn parameter_writes(shader: &DynamicShader, name: &str) -> bool {
-    shader
-        .reflection()
-        .parameter(name)
-        .is_some_and(|parameter| match parameter.category() {
-            ParameterCategory::Storage { read_only }
-            | ParameterCategory::StorageTexture { read_only } => !read_only,
-            _ => false,
-        })
 }
 
 /// Whether recorded or queued work still uses `entity` or what it owns, so destroying it waits.

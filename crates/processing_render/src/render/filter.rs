@@ -26,7 +26,7 @@ use bevy::{
     },
     shader::Shader as ShaderAsset,
 };
-use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
+use bevy_naga_reflect::dynamic_shader::DynamicShader;
 
 use crate::graphics::{GraphicsView, find_view_target};
 use crate::material::custom::{Shader, apply_reflect_field, find_param_containing_field};
@@ -394,10 +394,15 @@ fn bindings_ready(app: &App, filter: Entity) -> ProcessingResult<bool> {
 
 /// Whether `name` is the source texture the engine binds for each pass.
 fn engine_input(shader: &DynamicShader, name: &str) -> bool {
-    shader.reflection().parameter(name).is_some_and(|param| {
-        param.group() == 0 && matches!(param.category(), ParameterCategory::Texture)
-    })
+    shader
+        .reflection()
+        .parameter(name)
+        .is_some_and(|param| (param.group(), param.binding()) == INPUT_TEXTURE)
 }
+
+/// Where `processing::filter` declares the source texture and its sampler.
+const INPUT_TEXTURE: (u32, u32) = (0, 0);
+const INPUT_SAMPLER: (u32, u32) = (0, 1);
 
 pub fn destroy(
     In(entity): In<Entity>,
@@ -624,19 +629,16 @@ impl PassContext<'_> {
         fill_system(&mut pass.shader, F_PASS_COUNT, &pass.passes);
         let has_pass_index = find_param_containing_field(&pass.shader, F_PASS_INDEX).is_some();
 
-        // wesl mangles the imported `processing::filter` bindings, so the screen
-        // texture and sampler are bound by their reflected (mangled) names, found by
-        // category in group 0.
+        // wesl mangles the imported bindings' names, so they're found by slot
         let reflection = pass.shader.reflection();
-        let mut texture = None;
-        let mut sampler = None;
-        for param in reflection.parameters().filter(|p| p.group() == 0) {
-            match param.category() {
-                ParameterCategory::Texture => texture = param.name().map(String::from),
-                ParameterCategory::Sampler => sampler = param.name().map(String::from),
-                _ => {}
-            }
-        }
+        let named = |slot: (u32, u32)| {
+            reflection
+                .parameters()
+                .find(|p| (p.group(), p.binding()) == slot)
+                .and_then(|p| p.name().map(String::from))
+        };
+        let texture = named(INPUT_TEXTURE);
+        let sampler = named(INPUT_SAMPLER);
         Ok(PassInputs {
             texture,
             sampler,
