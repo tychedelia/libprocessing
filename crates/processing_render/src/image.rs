@@ -1302,14 +1302,21 @@ pub fn gpu_wrote(app: &mut App, entity: Entity) -> ProcessingResult<()> {
     Ok(())
 }
 
-/// The texture for a GPU reader, with every CPU write uploaded
+/// The texture for a GPU reader outside the queue, after queued writers render and CPU writes upload
 pub fn texture_for_read(app: &mut App, entity: Entity) -> ProcessingResult<Texture> {
+    let set = crate::access::AccessSet::reading(app.world(), entity);
+    if crate::access::plan(app, &set, false)? == crate::access::Plan::Pump {
+        crate::graphics::pump(app);
+    }
     sync_gpu(app, entity)?;
     gpu_texture(app, entity)
 }
 
-/// The texture for a GPU writer; the CPU copy is stale from here on
+/// The texture for a GPU writer outside the queue, after queued users render; the CPU copy goes stale
 pub fn texture_for_write(app: &mut App, entity: Entity) -> ProcessingResult<Texture> {
+    if crate::access::write(app, entity, false)? == crate::access::Plan::Pump {
+        crate::graphics::pump(app);
+    }
     let texture = texture_for_read(app, entity)?;
     gpu_wrote(app, entity)?;
     Ok(texture)
