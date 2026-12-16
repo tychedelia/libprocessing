@@ -1212,12 +1212,12 @@ pub fn before_cpu_write(app: &mut App, entity: Entity) -> Result<bool> {
         .get(&handle)
         .is_some();
     match crate::access::write(app, entity, prepared)? {
-        crate::access::WritePlan::Now => Ok(false),
-        crate::access::WritePlan::Pump => {
+        crate::access::Plan::Now => Ok(false),
+        crate::access::Plan::Pump => {
             crate::graphics::pump(app);
             Ok(false)
         }
-        crate::access::WritePlan::Ordered { .. } => {
+        crate::access::Plan::Ordered => {
             // writes made before the queued work used the image belong ahead of it
             sync_gpu(app, entity)?;
             crate::compute_camera::seal(app, entity);

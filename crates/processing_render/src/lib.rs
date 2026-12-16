@@ -23,7 +23,6 @@ pub mod surface;
 pub mod text;
 pub mod time;
 pub mod transform;
-pub(crate) mod uses;
 pub(crate) mod visibility;
 
 pub use particles::algebra::{
@@ -134,11 +133,11 @@ impl Plugin for ProcessingRenderPlugin {
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<access::QueuedAccess>()
             .init_resource::<access::AssetOwners>()
-            .init_resource::<uses::CommandBuffers>()
-            .init_resource::<uses::ClosedUsers>()
+            .init_resource::<access::CommandBuffers>()
+            .init_resource::<access::ClosedUsers>()
             .init_resource::<compute::PendingUploads>()
             .init_resource::<render::pool::BatchMaterials>()
-            .add_systems(First, (activate_cameras, uses::forget_closed_users))
+            .add_systems(First, (activate_cameras, access::forget_closed_users))
             .add_systems(Last, (unqueue, particles::hide_draws))
             .init_schedule(Extracted)
             .add_systems(Extracted, (render::despawn_retired, destroy::run_pending))
@@ -878,7 +877,7 @@ pub fn graphics_record_command(graphics_entity: Entity, cmd: DrawCommand) -> err
             .ok_or(error::ProcessingError::GraphicsNotFound)?
             .push(cmd);
         if changed {
-            uses::dependencies_changed(app.world_mut());
+            access::dependencies_changed(app.world_mut());
         }
         Ok(())
     })
@@ -1469,7 +1468,9 @@ pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error
                 .world()
                 .resource::<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>();
             let ready = gpu.get(&src_handle).is_some() && gpu.get(&dst_handle).is_some();
-            if let access::WritePlan::Ordered { .. } = access::work(app, &[src], &[dst], ready)? {
+            let mut work_access = access::AccessSet::reading(app.world(), src);
+            work_access.write(app.world(), dst);
+            if access::plan(app, &work_access, ready)? == access::Plan::Ordered {
                 image::sync_gpu(app, src)?;
                 image::sync_gpu(app, dst)?;
                 let translucent = app
@@ -1479,9 +1480,6 @@ pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error
                 if let Some(mut dst_image) = app.world_mut().get_mut::<image::Image>(dst) {
                     dst_image.translucent = translucent;
                 }
-                let mut work_access = access::Access::default();
-                work_access.read(app.world(), src);
-                work_access.write(app.world(), dst);
                 compute_camera::queue_work(
                     app,
                     compute_camera::ComputeWork::Blit {
@@ -1493,7 +1491,7 @@ pub fn image_copy_from(dst: Entity, src: Entity, src_is_graphics: bool) -> error
                 return image::gpu_wrote(app, dst);
             }
         }
-        if access::write(app, dst, false)? == access::WritePlan::Pump {
+        if access::write(app, dst, false)? == access::Plan::Pump {
             graphics::pump(app);
         }
         let source = if src_is_graphics {
@@ -2295,7 +2293,7 @@ pub fn material_create_custom(shader: Entity) -> error::Result<Entity> {
             .unwrap()?;
         app.world_mut()
             .entity_mut(material)
-            .insert(uses::MaterialBindings::with_shader(shader));
+            .insert(access::MaterialBindings::with_shader(shader));
         Ok(material)
     })
 }
@@ -2352,14 +2350,14 @@ fn bind_particles_buffers(
 ) {
     if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
         let mut tracked = material
-            .entry::<uses::MaterialBindings>()
+            .entry::<access::MaterialBindings>()
             .or_default()
             .into_mut();
         for &(slot, buffer) in bindings {
             tracked.bind_entity(slot.binding(), buffer);
         }
     }
-    uses::dependencies_changed(app.world_mut());
+    access::dependencies_changed(app.world_mut());
 }
 
 fn material_set_particles_buffer(
@@ -2477,12 +2475,12 @@ pub fn material_set(
             .unwrap()?;
         if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
             material
-                .entry::<uses::MaterialBindings>()
+                .entry::<access::MaterialBindings>()
                 .or_default()
                 .into_mut()
                 .track(tracking);
         }
-        uses::dependencies_changed(app.world_mut());
+        access::dependencies_changed(app.world_mut());
         Ok(())
     })
 }
@@ -2970,10 +2968,12 @@ fn buffer_write_range(
             .get(&handle)
             .is_some();
         let orderable = on_gpu && offset.is_multiple_of(4) && data.len().is_multiple_of(4);
-        match access::write(app, entity, orderable)? {
-            access::WritePlan::Now => {}
-            access::WritePlan::Pump => graphics::pump(app),
-            access::WritePlan::Ordered { after_gpu_writes } => {
+        let set = access::AccessSet::writing(app.world(), entity);
+        match access::plan(app, &set, orderable)? {
+            access::Plan::Now => {}
+            access::Plan::Pump => graphics::pump(app),
+            access::Plan::Ordered => {
+                let after_gpu_writes = access::computed(app.world(), &set);
                 // writes made before the queued work used the buffer belong ahead of it
                 compute::upload_pending(app, Some(&[entity]));
                 let mut buffer = app
@@ -3112,11 +3112,11 @@ pub fn shader_set(
         };
         app.world_mut()
             .entity_mut(entity)
-            .entry::<uses::MaterialBindings>()
+            .entry::<access::MaterialBindings>()
             .or_default()
             .into_mut()
             .track(tracking);
-        uses::dependencies_changed(app.world_mut());
+        access::dependencies_changed(app.world_mut());
         Ok(())
     })
 }
@@ -3131,8 +3131,8 @@ pub fn compute_set(
 
 pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result<()> {
     app_mut(|app| {
-        let plan = access::dispatch(app, entity)?;
-        if plan == access::WritePlan::Pump {
+        let (plan, set) = access::dispatch(app, entity)?;
+        if plan == access::Plan::Pump {
             graphics::pump(app);
         }
         let kernel = kernel_dispatch(app, entity, [x, y, z])?;
@@ -3142,7 +3142,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .run_system_cached_with(compute::check, kernel.clone())
                 .unwrap()
         };
-        let mut queued = matches!(plan, access::WritePlan::Ordered { .. });
+        let mut queued = plan == access::Plan::Ordered;
         match ready(app) {
             Err(
                 error::ProcessingError::PipelineNotReady(_)
@@ -3155,7 +3155,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
             result => result?,
         }
         if queued {
-            compute_camera::queue_kernel(app, entity, kernel);
+            compute_camera::queue_kernel(app, kernel, &set);
         } else {
             // the dispatch submits outside a frame, so pending image writes go up first
             image::flush_uploads(app)?;
@@ -3166,8 +3166,7 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .unwrap()?;
         }
         if !queued {
-            let written = access::kernel(app.world(), entity).writes;
-            compute::invalidate(app.world_mut(), &written);
+            compute::invalidate(app.world_mut(), set.written());
         }
         Ok(())
     })

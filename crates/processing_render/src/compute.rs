@@ -328,14 +328,14 @@ fn invalidate_gpu_writes(mut main_world: ResMut<bevy::render::MainWorld>) {
     let written = main_world
         .resource_mut::<crate::access::QueuedAccess>()
         .take_gpu_writes();
-    invalidate(&mut main_world, &written);
+    invalidate(&mut main_world, written);
 }
 
 /// Marks the CPU copies of the buffers and images in `written` as stale.
-pub fn invalidate<'a>(world: &mut World, written: impl IntoIterator<Item = &'a crate::access::Id>) {
-    use crate::access::{AssetOwners, Id};
+pub fn invalidate(world: &mut World, written: impl IntoIterator<Item = crate::access::ResourceId>) {
+    use crate::access::{AssetOwners, ResourceId as Id};
     for id in written {
-        let Some(owner) = world.resource::<AssetOwners>().get(id) else {
+        let Some(owner) = world.resource::<AssetOwners>().get(&id) else {
             continue;
         };
         match id {

@@ -293,12 +293,15 @@ pub fn apply(app: &mut App, graphics: Entity, filter: Entity) -> ProcessingResul
             return Err(ProcessingError::ResourceNotReady("filter binding".into()));
         }
     }
-    crate::graphics::publish_read(app, Some(graphics), &[filter])?;
-    let (reads, writes) = crate::access::touched(app.world(), filter);
-    crate::access::conflicts(app, &reads, &writes)?;
+    let mut access = crate::access::AccessSet::using(app.world(), filter);
+    crate::graphics::publish_read(app, Some(graphics), &access)?;
+    crate::access::close_dependencies(app, &access)?;
     crate::graphics::make_room(app, graphics)?;
     let pass = prepare(app, filter, format, size)?;
-    crate::uses::queue_bindings(app.world_mut(), filter, graphics);
+    access.canvas(graphics);
+    app.world_mut()
+        .resource_mut::<crate::access::QueuedAccess>()
+        .record(&access);
     crate::graphics::queue_filter(app, graphics, QueuedFilter(pass))
 }
 
@@ -315,9 +318,10 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
             UVec2::new(p_image.size.width, p_image.size.height),
         )
     };
-    crate::graphics::publish_read(app, None, &[filter])?;
-    let (reads, mut writes) = crate::access::touched(app.world(), filter);
-    writes.push(image);
+    let filter_access = crate::access::AccessSet::using(app.world(), filter);
+    crate::graphics::publish_read(app, None, &filter_access)?;
+    let mut access = filter_access.clone();
+    access.write(app.world(), image);
     let ready = app
         .sub_app(RenderApp)
         .world()
@@ -329,13 +333,9 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
             .get::<Filter>(filter)
             .is_some_and(|f| f.pipelines.contains_key(&format))
         && bindings_ready(app, filter)?;
-    let plan = crate::access::work(app, &reads, &writes, ready)?;
-    if let crate::access::WritePlan::Ordered { .. } = plan {
+    if crate::access::plan(app, &access, ready)? == crate::access::Plan::Ordered {
         crate::image::sync_gpu(app, image)?;
         let pass = prepare(app, filter, format, size)?;
-        let mut access = crate::access::Access::default();
-        access.use_entity(app.world(), filter);
-        access.write(app.world(), image);
         crate::compute_camera::queue_work(
             app,
             crate::compute_camera::ComputeWork::ImageFilter {
@@ -358,8 +358,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
         .world_mut()
         .run_system_cached_with(run_image_pass, (texture, pass))
         .unwrap()?;
-    let written = crate::access::kernel(app.world(), filter).writes;
-    crate::compute::invalidate(app.world_mut(), &written);
+    crate::compute::invalidate(app.world_mut(), filter_access.written());
     Ok(())
 }
 

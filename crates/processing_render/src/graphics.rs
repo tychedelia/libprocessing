@@ -1095,7 +1095,7 @@ pub fn close(app: &mut App, entity: Entity) -> Result<()> {
     {
         return Ok(());
     }
-    let users = crate::uses::close_graphics_users(app, entity);
+    let users = crate::access::close_graphics_users(app, entity);
     app.world_mut().resource_mut::<Closing>().0.remove(&entity);
     users?;
     upload_dirty(app, entity)?;
@@ -1137,12 +1137,14 @@ fn queued_passes(world: &World, entity: Entity) -> Result<usize> {
 }
 
 fn process(app: &mut App, entity: Entity) -> Result<()> {
-    let mut reads: Vec<Entity> = app
-        .world()
-        .get::<crate::render::command::CommandBuffer>(entity)
-        .map(|buffer| buffer.references.keys().copied().collect())
-        .unwrap_or_default();
-    crate::access::carried(app.world(), entity, |read| reads.push(read));
+    let world = app.world();
+    let mut reads = crate::access::AccessSet::default();
+    if let Some(buffer) = world.get::<crate::render::command::CommandBuffer>(entity) {
+        for &referenced in buffer.references.keys() {
+            reads.uses(world, referenced);
+        }
+    }
+    crate::access::carried(world, entity, |read| reads.uses(world, read));
     publish_read(app, Some(entity), &reads)?;
     make_room(app, entity)?;
     let world = app.world_mut();
@@ -1177,8 +1179,8 @@ fn process(app: &mut App, entity: Entity) -> Result<()> {
         .unwrap();
     world.entity_mut(entity).insert(Queued);
     world.entity_mut(segment).insert(Queued);
-    crate::uses::queue(world, entity, carried, presents);
-    crate::uses::dependencies_changed(world);
+    crate::access::queue_pass(world, entity, carried, presents);
+    crate::access::dependencies_changed(world);
     Ok(())
 }
 
@@ -1202,15 +1204,16 @@ fn publish(app: &mut App, graphics: Entity) -> Result<()> {
 }
 
 /// Publishes the graphics other than `reader` whose output `reads` includes.
-pub(crate) fn publish_read(app: &mut App, reader: Option<Entity>, reads: &[Entity]) -> Result<()> {
+pub(crate) fn publish_read(
+    app: &mut App,
+    reader: Option<Entity>,
+    reads: &crate::access::AccessSet,
+) -> Result<()> {
     let world = app.world();
-    let mut expanded = Vec::new();
-    for &read in reads {
-        crate::access::uses(world, read, &mut |dep| expanded.extend(dep.entity));
-    }
-    let mut behind: Vec<Entity> = expanded
-        .iter()
-        .filter_map(|&read| {
+    let mut behind: Vec<Entity> = reads
+        .entities()
+        .into_iter()
+        .filter_map(|read| {
             if world.get::<GraphicsSurface>(read).is_some() {
                 Some(read)
             } else {
@@ -1380,7 +1383,7 @@ fn upload_dirty(app: &mut App, entity: Entity) -> Result<()> {
     }
     let (size, format) = (graphics.size, graphics.texture_format);
     // a queue write lands before every pass still queued, so the next pass applies them instead
-    if crate::access::write(app, entity, false)? != crate::access::WritePlan::Now {
+    if crate::access::write(app, entity, false)? != crate::access::Plan::Now {
         return Ok(());
     }
     let texture = view_target(app, entity)?.main_texture().clone();
@@ -1681,7 +1684,7 @@ pub fn write_region(
     if has_commands(app, entity) {
         close(app, entity)?;
     } else {
-        crate::uses::close_readers(app, entity)?;
+        crate::access::close_readers(app, entity)?;
     }
     let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let clipped: Vec<LinearRgba> = (y0..y1)
@@ -1784,7 +1787,7 @@ pub fn warmup(app: &mut App, entity: Entity) -> Result<()> {
 pub(crate) fn record_command(
     In((graphics_entity, cmd)): In<(Entity, DrawCommand)>,
     mut graphics_query: Query<&mut CommandBuffer>,
-    mut closed: ResMut<crate::uses::ClosedUsers>,
+    mut closed: ResMut<crate::access::ClosedUsers>,
 ) -> Result<()> {
     let mut command_buffer = graphics_query
         .get_mut(graphics_entity)
