@@ -74,53 +74,44 @@ fn ensure_columns(particles_entity: Entity, compute_entity: Entity) -> error::Re
     Ok(())
 }
 
-/// Binds the shader's columns the sketch hasn't bound itself, recording them as this system's.
+/// Binds the shader's storage arrays to the matching columns, except those the sketch bound itself.
 fn bind_columns(compute_entity: Entity, buffers: Vec<(String, Entity)>) -> error::Result<()> {
-    let explicit: HashSet<String> = app_mut(|app| {
+    let columns: Vec<(String, Entity)> = app_mut(|app| {
         let compute = app
             .world()
             .get::<Compute>(compute_entity)
             .ok_or(error::ProcessingError::ComputeNotFound)?;
+        let reflection = compute.shader.reflection();
         Ok(buffers
-            .iter()
-            .map(|(name, _)| name)
-            .filter(|name| {
-                compute.mesh_bindings.contains_key(name.as_str())
-                    || (compute.shader.buffer_handle(name).is_some()
-                        && !compute.column_bindings.contains(name.as_str()))
+            .into_iter()
+            .filter(|(name, _)| {
+                reflection.parameter(name).is_some_and(|param| {
+                    matches!(param.category(), ParameterCategory::Storage { .. })
+                })
             })
-            .cloned()
+            .filter(|(name, _)| {
+                !compute.mesh_bindings.contains_key(name.as_str())
+                    && (compute.shader.buffer_handle(name).is_none()
+                        || compute.column_bindings.contains(name.as_str()))
+            })
             .collect())
     })?;
-    let mut bound = HashSet::with_capacity(buffers.len());
-    let mut result = Ok(());
-    for (name, buf_entity) in buffers {
-        if explicit.contains(&name) {
-            continue;
-        }
-        match compute_set(
+    for (name, buf_entity) in columns {
+        compute_set(
             compute_entity,
             name.as_str(),
             ShaderValue::Buffer(buf_entity),
-        ) {
-            Ok(()) => {
-                bound.insert(name);
-            }
-            Err(error::ProcessingError::UnknownShaderProperty(_)) => {}
-            Err(e) => {
-                result = Err(e);
-                break;
-            }
-        }
+        )?;
+        app_mut(|app| {
+            app.world_mut()
+                .get_mut::<Compute>(compute_entity)
+                .ok_or(error::ProcessingError::ComputeNotFound)?
+                .column_bindings
+                .insert(name);
+            Ok(())
+        })?;
     }
-    app_mut(|app| {
-        app.world_mut()
-            .get_mut::<Compute>(compute_entity)
-            .ok_or(error::ProcessingError::ComputeNotFound)?
-            .column_bindings = bound;
-        Ok(())
-    })?;
-    result
+    Ok(())
 }
 
 pub fn particles_emit_gpu(

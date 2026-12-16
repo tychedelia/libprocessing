@@ -26,7 +26,7 @@ use bevy::{
     },
     shader::Shader as ShaderAsset,
 };
-use bevy_naga_reflect::dynamic_shader::DynamicShader;
+use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
 
 use crate::graphics::{GraphicsView, find_view_target};
 use crate::material::custom::{Shader, apply_reflect_field, find_param_containing_field};
@@ -144,6 +144,7 @@ pub fn create(app: &mut App, shader_entity: Entity) -> ProcessingResult<Entity> 
     let mut shader = DynamicShader::new(module)
         .map_err(|e| ProcessingError::ShaderCompilationError(e.to_string()))?;
     shader.init();
+    check_engine_slots(&shader)?;
     let layouts = reflected_layouts(&shader);
 
     let filter = app
@@ -400,9 +401,30 @@ fn engine_input(shader: &DynamicShader, name: &str) -> bool {
         .is_some_and(|param| (param.group(), param.binding()) == INPUT_TEXTURE)
 }
 
-/// Where `processing::filter` declares the source texture and its sampler.
+/// Where `processing::filter` declares the source texture, its sampler and the filter uniform.
 const INPUT_TEXTURE: (u32, u32) = (0, 0);
 const INPUT_SAMPLER: (u32, u32) = (0, 1);
+const FILTER_UNIFORM: (u32, u32) = (0, 2);
+
+/// Errors if the shader declares something other than the engine's own binding in its slots.
+fn check_engine_slots(shader: &DynamicShader) -> ProcessingResult<()> {
+    for param in shader.reflection().parameters() {
+        let slot = (param.group(), param.binding());
+        let (expected, what) = match slot {
+            INPUT_TEXTURE => (ParameterCategory::Texture, "the source texture"),
+            INPUT_SAMPLER => (ParameterCategory::Sampler, "the source sampler"),
+            FILTER_UNIFORM => (ParameterCategory::Uniform, "the filter uniform"),
+            _ => continue,
+        };
+        if param.category() != expected {
+            return Err(ProcessingError::ShaderCompilationError(format!(
+                "group {} binding {} is reserved for {what}",
+                slot.0, slot.1
+            )));
+        }
+    }
+    Ok(())
+}
 
 pub fn destroy(
     In(entity): In<Entity>,
