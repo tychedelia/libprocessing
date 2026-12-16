@@ -362,8 +362,7 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
     Ok(())
 }
 
-/// Whether everything the filter binds is on the GPU or reaches it in the next update; errors if a
-/// binding is missing.
+/// Whether everything the filter binds is on the GPU or will be next update.
 fn bindings_ready(app: &App, filter: Entity) -> ProcessingResult<bool> {
     let f = app
         .world()
@@ -385,12 +384,19 @@ fn bindings_ready(app: &App, filter: Entity) -> ProcessingResult<bool> {
                     .resource::<Assets<bevy::image::Image>>()
                     .contains(handle)
         },
-        |_| false,
+        |name| engine_input(&f.shader, name),
     ) {
         Ok(()) => Ok(true),
         Err(ProcessingError::ResourceNotReady(_)) => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+/// Whether `name` is the source texture the engine binds for each pass.
+fn engine_input(shader: &DynamicShader, name: &str) -> bool {
+    shader.reflection().parameter(name).is_some_and(|param| {
+        param.group() == 0 && matches!(param.category(), ParameterCategory::Texture)
+    })
 }
 
 pub fn destroy(
@@ -608,7 +614,7 @@ impl PassContext<'_> {
             &pass.shader,
             |handle| self.gpu_buffers.get(handle).is_some(),
             |handle| self.gpu_images.get(handle).is_some(),
-            |_| false,
+            |name| engine_input(&pass.shader, name),
         )?;
         // Fill the engine-owned `filter` uniform (only the fields the shader uses).
         let resolution = Vec2::new(pass.size.x as f32, pass.size.y as f32);

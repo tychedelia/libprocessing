@@ -37,7 +37,12 @@ impl Plugin for ComputePlugin {
                 .init_resource::<UpdateUploads>()
                 .add_systems(
                     bevy::render::ExtractSchedule,
-                    (crate::image::upload_pending, extract_uploads, uploaded).chain(),
+                    (
+                        crate::image::upload_pending,
+                        extract_uploads,
+                        invalidate_gpu_writes,
+                    )
+                        .chain(),
                 )
                 .add_systems(
                     bevy::render::Render,
@@ -50,6 +55,7 @@ impl Plugin for ComputePlugin {
 }
 
 #[derive(Component)]
+#[component(on_insert = crate::access::own_buffer, on_discard = crate::access::disown_buffer)]
 pub struct Buffer {
     pub handle: Handle<ShaderBuffer>,
     pub readback_buffer: WgpuBuffer,
@@ -318,31 +324,36 @@ pub fn read_buffer_gpu(
     Ok(bytes)
 }
 
-/// With the update's CPU writes on their way, what its queued work writes is newer on the GPU.
-fn uploaded(mut main_world: ResMut<bevy::render::MainWorld>) {
-    let written: Vec<crate::access::Id> = main_world
+fn invalidate_gpu_writes(mut main_world: ResMut<bevy::render::MainWorld>) {
+    let written = main_world
         .resource_mut::<crate::access::QueuedAccess>()
         .take_gpu_writes();
     invalidate(&mut main_world, &written);
 }
 
 /// Marks the CPU copies of the buffers and images in `written` as stale.
-pub fn invalidate(world: &mut World, written: &[crate::access::Id]) {
-    if written.is_empty() {
-        return;
-    }
-    let mut buffers = world.query::<&mut Buffer>();
-    for mut buffer in buffers.iter_mut(world) {
-        if buffer.synced && written.contains(&crate::access::Id::Buffer(buffer.handle.id())) {
-            buffer.synced = false;
-        }
-    }
-    let mut images = world.query::<&mut crate::image::Image>();
-    for mut image in images.iter_mut(world) {
-        if image.coherence != crate::image::Coherence::GpuAhead
-            && written.contains(&crate::access::Id::Image(image.handle.id()))
-        {
-            image.coherence = crate::image::Coherence::GpuAhead;
+pub fn invalidate<'a>(world: &mut World, written: impl IntoIterator<Item = &'a crate::access::Id>) {
+    use crate::access::{AssetOwners, Id};
+    for id in written {
+        let Some(owner) = world.resource::<AssetOwners>().get(id) else {
+            continue;
+        };
+        match id {
+            Id::Buffer(_) => {
+                if let Some(mut buffer) = world.get_mut::<Buffer>(owner)
+                    && buffer.synced
+                {
+                    buffer.synced = false;
+                }
+            }
+            Id::Image(_) => {
+                if let Some(mut image) = world.get_mut::<crate::image::Image>(owner)
+                    && image.coherence != crate::image::Coherence::GpuAhead
+                {
+                    image.coherence = crate::image::Coherence::GpuAhead;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -505,8 +516,7 @@ pub struct KernelDispatch {
     pub workgroups: [u32; 3],
 }
 
-/// Whether everything `shader` binds is available; a missing GPU resource drops its binding,
-/// and wgpu panics on an incomplete bind group.
+/// Whether everything `shader` binds is available.
 pub(crate) fn check_bindings(
     shader: &DynamicShader,
     has_buffer: impl Fn(&Handle<ShaderBuffer>) -> bool,
@@ -515,21 +525,27 @@ pub(crate) fn check_bindings(
 ) -> ProcessingResult<()> {
     for param in shader.reflection().parameters() {
         let Some(name) = param.name() else { continue };
-        let ready = match (shader.buffer_handle(name), shader.image_handle(name)) {
-            (Some(handle), _) => has_buffer(handle),
-            (_, Some(handle)) => has_image(handle),
-            _ => true,
+        let bound = match (shader.buffer_handle(name), shader.image_handle(name)) {
+            (Some(handle), _) => Some(has_buffer(handle)),
+            (_, Some(handle)) => Some(has_image(handle)),
+            _ => shader.texture_view(name).map(|_| true),
         };
-        if !ready {
-            return Err(ProcessingError::ResourceNotReady(name.to_string()));
-        }
-        if matches!(param.category(), ParameterCategory::Storage { .. })
-            && shader.buffer_handle(name).is_none()
-            && !bound_elsewhere(name)
-        {
-            return Err(ProcessingError::InvalidArgument(format!(
-                "nothing is bound to the shader's storage array `{name}`"
-            )));
+        match bound {
+            Some(true) => {}
+            Some(false) => return Err(ProcessingError::ResourceNotReady(name.to_string())),
+            None => {
+                let what = match param.category() {
+                    ParameterCategory::Storage { .. } => "storage array",
+                    ParameterCategory::Texture => "texture",
+                    ParameterCategory::StorageTexture { .. } => "storage texture",
+                    _ => continue,
+                };
+                if !bound_elsewhere(name) {
+                    return Err(ProcessingError::InvalidArgument(format!(
+                        "nothing is bound to the shader's {what} `{name}`"
+                    )));
+                }
+            }
         }
     }
     Ok(())

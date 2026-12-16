@@ -1,5 +1,8 @@
 use bevy::{
-    asset::UntypedAssetId, platform::collections::HashSet, prelude::*,
+    asset::UntypedAssetId,
+    ecs::{lifecycle::HookContext, world::DeferredWorld},
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
     render::storage::ShaderBuffer,
 };
 use bevy_naga_reflect::{dynamic_shader::DynamicShader, reflect::ParameterCategory};
@@ -24,6 +27,58 @@ pub enum Id {
     Buffer(AssetId<ShaderBuffer>),
     Mesh(AssetId<Mesh>),
     Material(UntypedAssetId),
+}
+
+/// The image or buffer entity that owns each asset.
+#[derive(Resource, Default)]
+pub struct AssetOwners(HashMap<Id, Entity>);
+
+impl AssetOwners {
+    pub fn get(&self, id: &Id) -> Option<Entity> {
+        self.0.get(id).copied()
+    }
+}
+
+pub(crate) fn own_image(mut world: DeferredWorld, context: HookContext) {
+    let Some(id) = world.get::<Image>(context.entity).map(|i| i.handle.id()) else {
+        return;
+    };
+    own(&mut world, Id::Image(id), context.entity);
+}
+
+pub(crate) fn disown_image(mut world: DeferredWorld, context: HookContext) {
+    let Some(id) = world.get::<Image>(context.entity).map(|i| i.handle.id()) else {
+        return;
+    };
+    disown(&mut world, Id::Image(id), context.entity);
+}
+
+pub(crate) fn own_buffer(mut world: DeferredWorld, context: HookContext) {
+    let Some(id) = world.get::<Buffer>(context.entity).map(|b| b.handle.id()) else {
+        return;
+    };
+    own(&mut world, Id::Buffer(id), context.entity);
+}
+
+pub(crate) fn disown_buffer(mut world: DeferredWorld, context: HookContext) {
+    let Some(id) = world.get::<Buffer>(context.entity).map(|b| b.handle.id()) else {
+        return;
+    };
+    disown(&mut world, Id::Buffer(id), context.entity);
+}
+
+fn own(world: &mut DeferredWorld, id: Id, entity: Entity) {
+    if let Some(mut owners) = world.get_resource_mut::<AssetOwners>() {
+        owners.0.insert(id, entity);
+    }
+}
+
+fn disown(world: &mut DeferredWorld, id: Id, entity: Entity) {
+    if let Some(mut owners) = world.get_resource_mut::<AssetOwners>()
+        && owners.0.get(&id) == Some(&entity)
+    {
+        owners.0.remove(&id);
+    }
 }
 
 /// `entity`, or the members it stands for, each with its identity.
@@ -62,8 +117,7 @@ pub fn resolve(world: &World, entity: Entity, f: &mut impl FnMut(Id)) {
     identity(world, entity, &mut |_, id| f(id));
 }
 
-/// Something a use reads, or writes when `writes`. `entity` is `None` for a texture only a material
-/// asset holds.
+/// Something a use reads or writes; `entity` is `None` for a texture only a material asset holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Dep {
     pub entity: Option<Entity>,
@@ -71,8 +125,7 @@ pub struct Dep {
     pub writes: bool,
 }
 
-/// Everything a use of `entity` reads and writes: itself, its shader bindings, its material's
-/// textures and its kernel's meshes.
+/// Everything a use of `entity` reads and writes.
 pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dep)) {
     let members = |entity: Entity, writes: bool, f: &mut dyn FnMut(Dep)| {
         identity(world, entity, &mut |entity, id| {
@@ -413,10 +466,10 @@ impl QueuedAccess {
     }
 
     /// Clears what an update rendered, returning what its work computed on the GPU.
-    pub fn take_gpu_writes(&mut self) -> Vec<Id> {
+    pub fn take_gpu_writes(&mut self) -> HashSet<Id> {
         self.reads.clear();
         self.writes.clear();
-        self.gpu_writes.drain().collect()
+        std::mem::take(&mut self.gpu_writes)
     }
 
     fn uses(&self, id: &Id) -> bool {

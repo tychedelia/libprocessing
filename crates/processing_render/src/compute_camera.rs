@@ -34,7 +34,7 @@ impl Plugin for ComputeCameraPlugin {
             .init_resource::<OpenWrites>()
             .add_plugins(ExtractComponentPlugin::<QueuedCompute>::default())
             .add_systems(First, clear_unclaimed)
-            .add_systems(Last, (stage_open_writes, rendered).chain());
+            .add_systems(Last, (stage_open_writes, reset_camera_pool).chain());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .add_schedule(Schedule::new(ComputeGraph))
@@ -50,7 +50,7 @@ pub struct ComputeGraph;
 #[derive(Clone)]
 pub(crate) enum ComputeWork {
     Kernel(Box<KernelDispatch>),
-    /// A CPU write whose data is staged when the update starts.
+    /// A CPU write whose data is staged at the end of the update.
     Open,
     CopyBuffer {
         staging: WgpuBuffer,
@@ -407,16 +407,17 @@ fn stage_open_writes(world: &mut World) {
     }
 }
 
-/// The work queued so far renders in this update, so later work claims cameras afresh.
-fn rendered(mut cameras: ResMut<ComputeCameras>) {
+fn reset_camera_pool(mut cameras: ResMut<ComputeCameras>) {
     cameras.used = 0;
     cameras.open = None;
 }
 
-/// Drops the work of cameras the last update ran and nothing has claimed since.
+/// Drops the work of cameras that ran last update and haven't been reused.
 fn clear_unclaimed(cameras: Res<ComputeCameras>, mut queued: Query<&mut QueuedCompute>) {
     for &camera in &cameras.pool[cameras.used..] {
-        if let Ok(mut work) = queued.get_mut(camera) {
+        if let Ok(mut work) = queued.get_mut(camera)
+            && !work.0.is_empty()
+        {
             work.0.clear();
         }
     }

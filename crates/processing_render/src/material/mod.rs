@@ -14,7 +14,6 @@ use bevy::pbr::{
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, BlendState, CompareFunction, Face};
 use bevy::shader::ShaderRef;
-use bevy_naga_reflect::reflect::ParameterCategory;
 use processing_core::error::{self, ProcessingError};
 
 /// The mesh vertex stage that reads the per-instance fill.
@@ -104,6 +103,7 @@ pub fn set_property(
     mut particles_materials: ResMut<Assets<crate::particles::material::ParticlesMaterial>>,
     mut custom_materials: ResMut<Assets<custom::CustomMaterial>>,
     p_buffers: Query<&compute::Buffer>,
+    grids: Query<&crate::particles::grid::Grid>,
 ) -> error::Result<()> {
     let texture_handle = match &value {
         ShaderValue::Texture(img_entity) => Some(
@@ -146,29 +146,17 @@ pub fn set_property(
         let mut mat = custom_materials
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
-
-        if let ShaderValue::Buffer(buf_entity) = &value {
-            let buffer = p_buffers
-                .get(*buf_entity)
-                .map_err(|_| ProcessingError::BufferNotFound)?;
-
-            let category = mat
-                .shader
-                .reflection()
-                .parameter(&name)
-                .map(|p| p.category())
-                .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.clone()))?;
-
-            let ParameterCategory::Storage { .. } = category else {
-                return Err(ProcessingError::InvalidArgument(format!(
-                    "property `{name}` expects {category:?}, got Buffer"
-                )));
-            };
-            mat.shader.insert(&name, buffer.handle.clone());
-            return Ok(());
-        }
-
-        return custom::set_property(&mut mat, &name, &value);
+        let assignment = crate::shader_property::Assignment::resolve(
+            &mut mat.bypass_change_detection().shader,
+            crate::shader_property::Target::Material,
+            &name,
+            &value,
+            &p_buffers,
+            &images,
+            &grids,
+        )?;
+        assignment.commit_to_shader(&mut mat.shader);
+        return Ok(());
     }
 
     Err(ProcessingError::MaterialNotFound)

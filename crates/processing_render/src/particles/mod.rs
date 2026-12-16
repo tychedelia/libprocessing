@@ -202,11 +202,9 @@ impl<K> DrawSlots<K> {
         self.slots.iter().map(|slot| slot.entity)
     }
 
-    fn rendered(&mut self, world: &mut World) {
+    fn hide(&mut self, commands: &mut Commands) {
         for slot in &self.slots[..self.live] {
-            if let Ok(mut entity) = world.get_entity_mut(slot.entity) {
-                entity.insert(Visibility::Hidden);
-            }
+            commands.entity(slot.entity).try_insert(Visibility::Hidden);
         }
         self.live = 0;
         self.tick = self.tick.wrapping_add(1);
@@ -216,31 +214,16 @@ impl<K> DrawSlots<K> {
             .is_some_and(|slot| self.tick.wrapping_sub(slot.used) > KEEP_UPDATES)
         {
             let slot = self.slots.pop().unwrap();
-            if let Ok(entity) = world.get_entity_mut(slot.entity) {
-                entity.despawn();
-            }
+            commands.entity(slot.entity).try_despawn();
         }
     }
 }
 
 /// Hides every particle draw once an update has rendered it.
-pub fn rendered(world: &mut World) {
-    let entities: Vec<Entity> = world
-        .query_filtered::<Entity, With<Particles>>()
-        .iter(world)
-        .collect();
-    for entity in entities {
-        let Some(mut particles) = world.get_mut::<Particles>(entity) else {
-            continue;
-        };
-        let mut draws = std::mem::take(&mut particles.draws);
-        let mut raster_draws = std::mem::take(&mut particles.raster_draws);
-        draws.rendered(world);
-        raster_draws.rendered(world);
-        if let Some(mut particles) = world.get_mut::<Particles>(entity) {
-            particles.draws = draws;
-            particles.raster_draws = raster_draws;
-        }
+pub fn hide_draws(mut particles: Query<&mut Particles>, mut commands: Commands) {
+    for mut particles in &mut particles {
+        particles.draws.hide(&mut commands);
+        particles.raster_draws.hide(&mut commands);
     }
 }
 

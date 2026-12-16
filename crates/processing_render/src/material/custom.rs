@@ -793,10 +793,8 @@ pub(crate) fn apply_mask(material: &mut CustomMaterial) {
         .parameters()
         .find(|p| p.group() == MATERIAL_GROUP && p.binding() == MASK_CUTOFF_BINDING)
         .and_then(|p| p.name().map(str::to_string));
-    if let Some(name) = name
-        && let Some(field) = material.shader.field_mut(&name)
-    {
-        apply_field_coerced(field, &material.mask.unwrap_or(0.0));
+    if let Some(name) = name {
+        let _ = apply_reflect_field(&mut material.shader, &name, &material.mask.unwrap_or(0.0));
     }
 }
 
@@ -850,23 +848,21 @@ pub fn create_custom(
     Ok(commands.spawn(UntypedMaterial(handle.untyped())).id())
 }
 
-pub fn set_property(material: &mut CustomMaterial, name: &str, value: &ShaderValue) -> Result<()> {
-    let reflect_value: Box<dyn PartialReflect> = shader_value_to_reflect(value)?;
-    apply_reflect_field(&mut material.shader, name, &*reflect_value)
+/// Where a uniform value goes: a parameter, or a field of a struct parameter.
+pub(crate) struct FieldPath {
+    param: String,
+    field: Option<String>,
 }
 
-pub(crate) fn apply_reflect_field(
-    shader: &mut DynamicShader,
-    name: &str,
-    value: &dyn PartialReflect,
-) -> Result<()> {
-    if let Some(field) = shader.field_mut(name) {
-        apply_field_coerced(field, value);
-        return Ok(());
+/// Finds the field `name` sets; `struct.field` names a struct explicitly.
+pub(crate) fn field_path(shader: &mut DynamicShader, name: &str) -> Result<FieldPath> {
+    if shader.field_mut(name).is_some() {
+        return Ok(FieldPath {
+            param: name.to_string(),
+            field: None,
+        });
     }
-
-    // `struct.field` picks a struct explicitly
-    let (param_name, field_name) = match name.split_once('.') {
+    let (param, field) = match name.split_once('.') {
         Some((param, field)) => (param.to_string(), field),
         None => {
             let params = params_containing_field(shader, name);
@@ -883,23 +879,78 @@ pub(crate) fn apply_reflect_field(
             (param, name)
         }
     };
-    if let Some(param) = shader.field_mut(&param_name)
-        && let ReflectMut::Struct(s) = param.reflect_mut()
-        && let Some(field) = s.field_mut(field_name)
-    {
-        apply_field_coerced(field, value);
-        return Ok(());
+    let path = FieldPath {
+        param,
+        field: Some(field.to_string()),
+    };
+    if field_at(shader, &path).is_none() {
+        return Err(ProcessingError::UnknownShaderProperty(name.to_string()));
     }
-
-    Err(ProcessingError::UnknownShaderProperty(name.to_string()))
+    Ok(path)
 }
 
-pub(crate) fn apply_field_coerced(field: &mut dyn PartialReflect, value: &dyn PartialReflect) {
-    if let Some(coerced) = coerce_numeric(field, value) {
-        field.apply(coerced.as_ref());
-    } else {
-        field.apply(value);
+pub(crate) fn field_at<'a>(
+    shader: &'a mut DynamicShader,
+    path: &FieldPath,
+) -> Option<&'a mut dyn PartialReflect> {
+    let param = shader.field_mut(&path.param)?;
+    match &path.field {
+        None => Some(param),
+        Some(field) => match param.reflect_mut() {
+            ReflectMut::Struct(s) => s.field_mut(field),
+            _ => None,
+        },
     }
+}
+
+/// `value` as the type of the field at `path`, or an error if it can't be one.
+pub(crate) fn checked_value(
+    shader: &mut DynamicShader,
+    path: &FieldPath,
+    value: &dyn PartialReflect,
+) -> Result<Box<dyn PartialReflect>> {
+    let target = field_at(shader, path)
+        .ok_or_else(|| ProcessingError::UnknownShaderProperty(path.param.clone()))?;
+    let coerced = coerce_numeric(target, value);
+    let value = coerced.as_deref().unwrap_or(value);
+    let mismatch = || {
+        let name = match &path.field {
+            Some(field) => format!("{}.{field}", path.param),
+            None => path.param.clone(),
+        };
+        ProcessingError::InvalidArgument(format!(
+            "`{name}` is a {}, which can't take a {}",
+            target.reflect_type_path(),
+            value.reflect_type_path(),
+        ))
+    };
+    if let (Some(expected), Some(given)) = (
+        target.get_represented_type_info(),
+        value.get_represented_type_info(),
+    ) && expected.type_id() != given.type_id()
+    {
+        return Err(mismatch());
+    }
+    let mut checked = target
+        .reflect_clone()
+        .map(|clone| clone.into_partial_reflect())
+        .or_else(|_| target.to_dynamic())
+        .map_err(|_| mismatch())?;
+    checked.try_apply(value).map_err(|_| mismatch())?;
+    Ok(checked)
+}
+
+pub(crate) fn apply_reflect_field(
+    shader: &mut DynamicShader,
+    name: &str,
+    value: &dyn PartialReflect,
+) -> Result<()> {
+    let path = field_path(shader, name)?;
+    let value = checked_value(shader, &path, value)?;
+    if let Some(field) = field_at(shader, &path) {
+        field.apply(&*value);
+    }
+    Ok(())
 }
 
 fn coerce_numeric(

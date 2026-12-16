@@ -232,6 +232,7 @@ pub struct LinkedImage(pub Entity);
 pub struct LinkedImageTarget(Entity);
 
 #[derive(Component)]
+#[component(on_insert = crate::access::own_image, on_discard = crate::access::disown_image)]
 pub struct Image {
     pub handle: Handle<bevy::image::Image>,
     readback_buffer: Buffer,

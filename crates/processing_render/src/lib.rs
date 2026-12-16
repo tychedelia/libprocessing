@@ -91,6 +91,10 @@ pub(crate) use internal_shader;
 
 pub struct ProcessingRenderPlugin;
 
+/// Runs on the main world once extraction has captured the update, before the render world draws it.
+#[derive(bevy::ecs::schedule::ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Extracted;
+
 impl Plugin for ProcessingRenderPlugin {
     fn build(&self, app: &mut App) {
         use render::material::{add_custom_materials, add_processing_materials};
@@ -132,23 +136,15 @@ impl Plugin for ProcessingRenderPlugin {
 
         app.init_resource::<graphics::QueueOrder>()
             .init_resource::<access::QueuedAccess>()
+            .init_resource::<access::AssetOwners>()
             .init_resource::<uses::CommandBuffers>()
             .init_resource::<uses::ClosedUsers>()
             .init_resource::<compute::PendingUploads>()
             .init_resource::<render::pool::BatchMaterials>()
-            .add_systems(
-                First,
-                (
-                    activate_cameras,
-                    uses::dependencies_changed,
-                    render::despawn_retired,
-                    destroy::run_pending,
-                ),
-            )
-            .add_systems(
-                Last,
-                (unqueue, particles::rendered, render::retired_rendering),
-            )
+            .add_systems(First, (activate_cameras, uses::forget_closed_users))
+            .add_systems(Last, (unqueue, particles::hide_draws))
+            .init_schedule(Extracted)
+            .add_systems(Extracted, (render::despawn_retired, destroy::run_pending))
             .add_systems(
                 Update,
                 (
@@ -159,6 +155,17 @@ impl Plugin for ProcessingRenderPlugin {
                     .chain()
                     .before(AssetEventSystems),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let render_app = app.sub_app_mut(bevy::render::RenderApp);
+        let mut extract = render_app.take_extract();
+        render_app.set_extract(move |main, render| {
+            if let Some(extract) = extract.as_mut() {
+                extract(main, render);
+            }
+            main.run_schedule(Extracted);
+        });
     }
 }
 

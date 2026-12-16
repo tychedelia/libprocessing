@@ -1,22 +1,218 @@
+use std::collections::{HashMap, HashSet};
+
 use bevy::prelude::*;
-use bevy::reflect::ReflectMut;
+use bevy::reflect::PartialReflect;
+use bevy::render::storage::ShaderBuffer;
 use bevy_naga_reflect::dynamic_shader::DynamicShader;
 use bevy_naga_reflect::reflect::ParameterCategory;
 
 use crate::compute::{Buffer, Compute, MeshBindingRef};
 use crate::image::Image as PImage;
-use crate::material::custom::{apply_field_coerced, apply_reflect_field, shader_value_to_reflect};
+use crate::material::custom::{
+    FieldPath, checked_value, field_at, field_path, shader_value_to_reflect,
+};
 use crate::particles::grid::Grid;
 use crate::render::filter::Filter;
 use crate::shader_value::ShaderValue;
 use processing_core::error::{ProcessingError, Result};
 
-fn require_read_only_storage(shader: &DynamicShader, name: &str, kind: &str) -> Result<()> {
-    let category = shader
+/// What owns the shader being set, which decides what it can bind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Compute,
+    Filter,
+    Material,
+}
+
+enum Resource {
+    Buffer(Handle<ShaderBuffer>),
+    Image(Handle<bevy::image::Image>),
+    Mesh(MeshBindingRef),
+}
+
+/// A checked change to what a shader binds, applied whole or not at all.
+pub(crate) struct Assignment {
+    resources: Vec<(String, Resource)>,
+    fields: Vec<(FieldPath, Box<dyn PartialReflect>)>,
+}
+
+impl Assignment {
+    pub(crate) fn resolve(
+        shader: &mut DynamicShader,
+        target: Target,
+        name: &str,
+        value: &ShaderValue,
+        buffers: &Query<&Buffer>,
+        images: &Query<&PImage>,
+        grids: &Query<&Grid>,
+    ) -> Result<Self> {
+        let mut assignment = Self {
+            resources: Vec::new(),
+            fields: Vec::new(),
+        };
+        match value {
+            ShaderValue::Buffer(entity) => {
+                assignment.buffer(shader, name, *entity, buffers)?;
+            }
+            ShaderValue::Texture(entity) => {
+                if target == Target::Material {
+                    return Err(unsupported(name, "a texture"));
+                }
+                let category = category(shader, name)?;
+                if !matches!(
+                    category,
+                    ParameterCategory::Texture
+                        | ParameterCategory::StorageTexture { .. }
+                        | ParameterCategory::Sampler
+                ) {
+                    return Err(ProcessingError::InvalidArgument(format!(
+                        "property `{name}` expects {category:?}, got Texture",
+                    )));
+                }
+                let image = images
+                    .get(*entity)
+                    .map_err(|_| ProcessingError::ImageNotFound)?;
+                assignment
+                    .resources
+                    .push((name.to_string(), Resource::Image(image.handle.clone())));
+            }
+            ShaderValue::MeshAttribute(geom, attribute) => {
+                if target != Target::Compute {
+                    return Err(unsupported(name, "a mesh attribute"));
+                }
+                require_read_only_storage(shader, name, "mesh attribute")?;
+                assignment.resources.push((
+                    name.to_string(),
+                    Resource::Mesh(MeshBindingRef::Attribute {
+                        geom: *geom,
+                        attribute: *attribute,
+                    }),
+                ));
+            }
+            ShaderValue::MeshIndex(geom) => {
+                if target != Target::Compute {
+                    return Err(unsupported(name, "a mesh index"));
+                }
+                require_read_only_storage(shader, name, "mesh index")?;
+                assignment.resources.push((
+                    name.to_string(),
+                    Resource::Mesh(MeshBindingRef::Index { geom: *geom }),
+                ));
+            }
+            ShaderValue::Grid(entity) => {
+                if target == Target::Material {
+                    return Err(unsupported(name, "a grid"));
+                }
+                let grid = grids
+                    .get(*entity)
+                    .map_err(|_| ProcessingError::GridNotFound)?;
+                assignment.buffer(shader, &format!("{name}_offsets"), grid.offsets, buffers)?;
+                assignment.buffer(shader, &format!("{name}_sorted"), grid.sorted, buffers)?;
+                for (field, value) in [
+                    ("origin", ShaderValue::Float3(grid.params.min)),
+                    ("cell_size", ShaderValue::Float(grid.params.cell_size)),
+                    ("dims", ShaderValue::UInt3(grid.params.dims)),
+                ] {
+                    let path = field_path(shader, &format!("{name}.{field}")).map_err(|_| {
+                        ProcessingError::InvalidArgument(format!(
+                            "`{name}` must be a `particles::Grid` uniform"
+                        ))
+                    })?;
+                    let value = checked_value(shader, &path, &*shader_value_to_reflect(&value)?)?;
+                    assignment.fields.push((path, value));
+                }
+            }
+            value => {
+                let path = field_path(shader, name)?;
+                let value = checked_value(shader, &path, &*shader_value_to_reflect(value)?)?;
+                assignment.fields.push((path, value));
+            }
+        }
+        Ok(assignment)
+    }
+
+    fn buffer(
+        &mut self,
+        shader: &DynamicShader,
+        name: &str,
+        entity: Entity,
+        buffers: &Query<&Buffer>,
+    ) -> Result<()> {
+        let category = category(shader, name)?;
+        if !matches!(category, ParameterCategory::Storage { .. }) {
+            return Err(ProcessingError::InvalidArgument(format!(
+                "property `{name}` expects {category:?}, got Buffer",
+            )));
+        }
+        let buffer = buffers
+            .get(entity)
+            .map_err(|_| ProcessingError::BufferNotFound)?;
+        self.resources
+            .push((name.to_string(), Resource::Buffer(buffer.handle.clone())));
+        Ok(())
+    }
+
+    /// Each name ends up bound to exactly what this assignment gives it.
+    fn commit(
+        self,
+        shader: &mut DynamicShader,
+        mut meshes: Option<&mut HashMap<String, MeshBindingRef>>,
+        mut columns: Option<&mut HashSet<String>>,
+    ) {
+        for (name, resource) in self.resources {
+            if let Some(meshes) = meshes.as_deref_mut() {
+                meshes.remove(&name);
+            }
+            if let Some(columns) = columns.as_deref_mut() {
+                columns.remove(&name);
+            }
+            shader.unbind(&name);
+            match resource {
+                Resource::Buffer(handle) => shader.insert(&name, handle),
+                Resource::Image(handle) => shader.insert(&name, handle),
+                Resource::Mesh(mesh) => {
+                    if let Some(meshes) = meshes.as_deref_mut() {
+                        meshes.insert(name, mesh);
+                    }
+                }
+            }
+        }
+        for (path, value) in self.fields {
+            if let Some(field) = field_at(shader, &path) {
+                field.apply(&*value);
+            }
+        }
+    }
+
+    pub(crate) fn commit_to_compute(self, compute: &mut Compute) {
+        let Compute {
+            shader,
+            mesh_bindings,
+            column_bindings,
+            ..
+        } = compute;
+        self.commit(shader, Some(mesh_bindings), Some(column_bindings));
+    }
+
+    pub(crate) fn commit_to_shader(self, shader: &mut DynamicShader) {
+        self.commit(shader, None, None);
+    }
+}
+
+fn category(shader: &DynamicShader, name: &str) -> Result<ParameterCategory> {
+    shader
         .reflection()
         .parameter(name)
         .map(|p| p.category())
-        .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
+        .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))
+}
+
+fn unsupported(name: &str, kind: &str) -> ProcessingError {
+    ProcessingError::InvalidArgument(format!("property `{name}` can't be bound to {kind} here"))
+}
+
+fn require_read_only_storage(shader: &DynamicShader, name: &str, kind: &str) -> Result<()> {
+    let category = category(shader, name)?;
     let ParameterCategory::Storage { read_only } = category else {
         return Err(ProcessingError::InvalidArgument(format!(
             "property `{name}` expects {category:?}, got {kind}",
@@ -30,191 +226,39 @@ fn require_read_only_storage(shader: &DynamicShader, name: &str, kind: &str) -> 
     Ok(())
 }
 
-fn bind_compute_mesh(compute: &mut Compute, name: String, value: ShaderValue) -> Result<()> {
-    match value {
-        ShaderValue::MeshAttribute(geom, attribute) => {
-            require_read_only_storage(&compute.shader, &name, "mesh attribute")?;
-            compute
-                .mesh_bindings
-                .insert(name, MeshBindingRef::Attribute { geom, attribute });
-        }
-        ShaderValue::MeshIndex(geom) => {
-            require_read_only_storage(&compute.shader, &name, "mesh index")?;
-            compute
-                .mesh_bindings
-                .insert(name, MeshBindingRef::Index { geom });
-        }
-        _ => unreachable!("bind_compute_mesh only handles MeshAttribute/MeshIndex"),
-    }
-    Ok(())
-}
-
-pub(crate) fn apply_shader_value(
-    shader: &mut DynamicShader,
-    name: &str,
-    value: ShaderValue,
-    p_buffers: &mut Query<&mut Buffer>,
-    p_images: &mut Query<&mut PImage>,
-) -> Result<()> {
-    match value {
-        ShaderValue::Buffer(buf_entity) => {
-            let category = shader
-                .reflection()
-                .parameter(name)
-                .map(|p| p.category())
-                .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
-            let ParameterCategory::Storage { .. } = category else {
-                return Err(ProcessingError::InvalidArgument(format!(
-                    "property `{name}` expects {category:?}, got Buffer",
-                )));
-            };
-            let buffer = p_buffers
-                .get(buf_entity)
-                .map_err(|_| ProcessingError::BufferNotFound)?;
-            shader.insert(name, buffer.handle.clone());
-            Ok(())
-        }
-        ShaderValue::Texture(img_entity) => {
-            let category = shader
-                .reflection()
-                .parameter(name)
-                .map(|p| p.category())
-                .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
-            if !matches!(
-                category,
-                ParameterCategory::Texture
-                    | ParameterCategory::StorageTexture { .. }
-                    | ParameterCategory::Sampler
-            ) {
-                return Err(ProcessingError::InvalidArgument(format!(
-                    "property `{name}` expects {category:?}, got Texture",
-                )));
-            }
-            let image = p_images
-                .get(img_entity)
-                .map_err(|_| ProcessingError::ImageNotFound)?;
-            shader.insert(name, image.handle.clone());
-            Ok(())
-        }
-        v => {
-            let reflect_value = shader_value_to_reflect(&v)?;
-            apply_reflect_field(shader, name, &*reflect_value)
-        }
-    }
-}
-
-/// Binds `{name}_{suffix}` buffers and the fields of the `{name}` uniform struct.
-fn bind_struct(
-    shader: &mut DynamicShader,
-    name: &str,
-    type_name: &str,
-    buffers: &[(&str, Entity)],
-    values: &[(&str, ShaderValue)],
-    p_buffers: &mut Query<&mut Buffer>,
-    p_images: &mut Query<&mut PImage>,
-) -> Result<()> {
-    let wrong_type = || {
-        ProcessingError::InvalidArgument(format!(
-            "`{name}` must be a `particles::{type_name}` uniform"
-        ))
-    };
-    // checked whole before anything is bound, so a failed set leaves the shader as it was
-    for (suffix, buffer) in buffers {
-        let binding = format!("{name}_{suffix}");
-        let category = shader
-            .reflection()
-            .parameter(&binding)
-            .map(|p| p.category())
-            .ok_or_else(|| ProcessingError::UnknownShaderProperty(binding.clone()))?;
-        if !matches!(category, ParameterCategory::Storage { .. }) {
-            return Err(ProcessingError::InvalidArgument(format!(
-                "property `{binding}` expects {category:?}, got Buffer",
-            )));
-        }
-        p_buffers
-            .get(*buffer)
-            .map_err(|_| ProcessingError::BufferNotFound)?;
-    }
-    let reflected = values
-        .iter()
-        .map(|(field, value)| Ok((*field, shader_value_to_reflect(value)?)))
-        .collect::<Result<Vec<_>>>()?;
-    {
-        let param = shader
-            .field_mut(name)
-            .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
-        let ReflectMut::Struct(fields) = param.reflect_mut() else {
-            return Err(wrong_type());
-        };
-        if reflected
-            .iter()
-            .any(|(field, _)| fields.field_mut(field).is_none())
-        {
-            return Err(wrong_type());
-        }
-    }
-    for (suffix, buffer) in buffers {
-        let binding = format!("{name}_{suffix}");
-        apply_shader_value(
-            shader,
-            &binding,
-            ShaderValue::Buffer(*buffer),
-            p_buffers,
-            p_images,
-        )?;
-    }
-    let param = shader
-        .field_mut(name)
-        .ok_or_else(|| ProcessingError::UnknownShaderProperty(name.to_string()))?;
-    let ReflectMut::Struct(fields) = param.reflect_mut() else {
-        return Err(wrong_type());
-    };
-    for (field, value) in &reflected {
-        let target = fields.field_mut(field).ok_or_else(wrong_type)?;
-        apply_field_coerced(target, &**value);
-    }
-    Ok(())
-}
-
 pub fn set_property(
     In((entity, name, value)): In<(Entity, String, ShaderValue)>,
     mut computes: Query<&mut Compute>,
     mut filters: Query<&mut Filter>,
-    mut p_buffers: Query<&mut Buffer>,
-    mut p_images: Query<&mut PImage>,
+    buffers: Query<&Buffer>,
+    images: Query<&PImage>,
     grids: Query<&Grid>,
 ) -> Result<bool> {
-    let shader = if let Ok(compute) = computes.get_mut(entity) {
-        let compute = compute.into_inner();
-        compute.column_bindings.remove(&name);
-        if let ShaderValue::MeshAttribute(..) | ShaderValue::MeshIndex(..) = value {
-            bind_compute_mesh(compute, name, value)?;
-            return Ok(true);
-        }
-        &mut compute.shader
-    } else if let Ok(filter) = filters.get_mut(entity) {
-        &mut filter.into_inner().shader
-    } else {
-        return Ok(false);
-    };
-    match value {
-        ShaderValue::Grid(grid) => {
-            let grid = grids.get(grid).map_err(|_| ProcessingError::GridNotFound)?;
-            bind_struct(
-                shader,
-                &name,
-                "Grid",
-                &[("offsets", grid.offsets), ("sorted", grid.sorted)],
-                &[
-                    ("origin", ShaderValue::Float3(grid.params.min)),
-                    ("cell_size", ShaderValue::Float(grid.params.cell_size)),
-                    ("dims", ShaderValue::UInt3(grid.params.dims)),
-                ],
-                &mut p_buffers,
-                &mut p_images,
-            )?;
-        }
-        other => apply_shader_value(shader, &name, other, &mut p_buffers, &mut p_images)?,
+    if let Ok(mut compute) = computes.get_mut(entity) {
+        let assignment = Assignment::resolve(
+            &mut compute.bypass_change_detection().shader,
+            Target::Compute,
+            &name,
+            &value,
+            &buffers,
+            &images,
+            &grids,
+        )?;
+        assignment.commit_to_compute(&mut compute);
+        return Ok(true);
     }
-    Ok(true)
+    if let Ok(mut filter) = filters.get_mut(entity) {
+        let assignment = Assignment::resolve(
+            &mut filter.bypass_change_detection().shader,
+            Target::Filter,
+            &name,
+            &value,
+            &buffers,
+            &images,
+            &grids,
+        )?;
+        assignment.commit_to_shader(&mut filter.shader);
+        return Ok(true);
+    }
+    Ok(false)
 }

@@ -50,8 +50,7 @@ impl MaterialBindings {
     }
 }
 
-/// Whether the commands `graphics` has recorded use any of `targets`, or write one when
-/// `writes_only`.
+/// Whether the recorded commands of `graphics` use, or with `writes_only` write, any of `targets`.
 fn uses_any(
     world: &World,
     graphics: Entity,
@@ -187,6 +186,10 @@ impl ClosedUsers {
 /// Call when what recorded commands depend on may have changed.
 pub(crate) fn dependencies_changed(world: &mut World) {
     world.resource_mut::<ClosedUsers>().0.clear();
+}
+
+pub(crate) fn forget_closed_users(mut closed: ResMut<ClosedUsers>) {
+    closed.0.clear();
 }
 
 /// The graphics that renders into the surface `entity`.
