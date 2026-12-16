@@ -138,44 +138,63 @@ pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
             members(world, bound.entity, bound.writes, f);
         }
     }
-    if let Some(base) = standard_base(world, entity) {
-        let owners = world.resource::<AssetOwners>();
-        for texture in [
-            &base.base_color_texture,
-            &base.emissive_texture,
-            &base.metallic_roughness_texture,
-            &base.normal_map_texture,
-            &base.occlusion_texture,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let id = ResourceId::Image(texture.id());
-            f(Dependency {
-                entity: owners.get(&id),
-                id,
-                writes: false,
-            });
-        }
-    }
+    material_assets(world, entity, f);
 }
 
-fn standard_base(world: &World, entity: Entity) -> Option<&StandardMaterial> {
+/// Visits the textures and buffers a PBR or particle material asset holds.
+fn material_assets(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
     use crate::{
         particles::material::ParticlesMaterial, render::material::ProcessingExtendedMaterial,
     };
-    let id = world.get::<UntypedMaterial>(entity)?.0.id();
-    if let Ok(id) = id.try_typed::<ProcessingExtendedMaterial>() {
-        return world
+    let Some(material) = world.get::<UntypedMaterial>(entity) else {
+        return;
+    };
+    let id = material.0.id();
+    let (base, buffers) = if let Ok(id) = id.try_typed::<ProcessingExtendedMaterial>() {
+        let Some(material) = world
             .resource::<Assets<ProcessingExtendedMaterial>>()
             .get(id)
-            .map(|material| &material.base);
+        else {
+            return;
+        };
+        (&material.base, [None, None])
+    } else if let Ok(id) = id.try_typed::<ParticlesMaterial>() {
+        let Some(material) = world.resource::<Assets<ParticlesMaterial>>().get(id) else {
+            return;
+        };
+        let extension = &material.extension;
+        (
+            &material.base,
+            [
+                extension.colors.as_ref(),
+                extension.emissive_colors.as_ref(),
+            ],
+        )
+    } else {
+        return;
+    };
+    let owners = world.resource::<AssetOwners>();
+    let textures = [
+        &base.base_color_texture,
+        &base.emissive_texture,
+        &base.metallic_roughness_texture,
+        &base.normal_map_texture,
+        &base.occlusion_texture,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|texture| ResourceId::Image(texture.id()));
+    let buffers = buffers
+        .into_iter()
+        .flatten()
+        .map(|buffer| ResourceId::Buffer(buffer.id()));
+    for id in textures.chain(buffers) {
+        f(Dependency {
+            entity: owners.get(&id),
+            id,
+            writes: false,
+        });
     }
-    let id = id.try_typed::<ParticlesMaterial>().ok()?;
-    world
-        .resource::<Assets<ParticlesMaterial>>()
-        .get(id)
-        .map(|material| &material.base)
 }
 
 /// Resources held by the style stack of `graphics`.

@@ -2317,39 +2317,6 @@ enum ParticlesBufferSlot {
     Emissive,
 }
 
-impl ParticlesBufferSlot {
-    fn binding(self) -> &'static str {
-        match self {
-            ParticlesBufferSlot::Albedo => "particles.colors",
-            ParticlesBufferSlot::Emissive => "particles.emissive_colors",
-        }
-    }
-
-    fn other(self) -> Self {
-        match self {
-            ParticlesBufferSlot::Albedo => ParticlesBufferSlot::Emissive,
-            ParticlesBufferSlot::Emissive => ParticlesBufferSlot::Albedo,
-        }
-    }
-}
-
-fn bind_particles_buffers(
-    app: &mut App,
-    entity: Entity,
-    bindings: &[(ParticlesBufferSlot, Option<Entity>)],
-) {
-    if let Some(mut tracked) = app.world_mut().get_mut::<access::ShaderBindings>(entity) {
-        for &(slot, buffer) in bindings {
-            let bound = buffer.map(|entity| access::Bound {
-                entity,
-                writes: false,
-            });
-            tracked.bind(slot.binding(), bound);
-        }
-    }
-    access::dependencies_changed(app.world_mut());
-}
-
 fn material_set_particles_buffer(
     entity: Entity,
     buffer_entity: Entity,
@@ -2387,7 +2354,7 @@ fn material_set_particles_buffer(
                 ParticlesBufferSlot::Albedo => ext.colors = Some(buffer_handle),
                 ParticlesBufferSlot::Emissive => ext.emissive_colors = Some(buffer_handle),
             }
-            bind_particles_buffers(app, entity, &[(slot, Some(buffer_entity))]);
+            access::dependencies_changed(app.world_mut());
             return Ok(());
         }
 
@@ -2424,11 +2391,7 @@ fn material_set_particles_buffer(
         world
             .entity_mut(entity)
             .insert(UntypedMaterial(new_handle.untyped()));
-        bind_particles_buffers(
-            app,
-            entity,
-            &[(slot, Some(buffer_entity)), (slot.other(), None)],
-        );
+        access::dependencies_changed(world);
         Ok(())
     })
 }
