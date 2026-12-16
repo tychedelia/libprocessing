@@ -94,7 +94,7 @@ pub fn create_pbr(
     commands
         .spawn((
             UntypedMaterial(handle.untyped()),
-            crate::access::ShaderBindings::default(),
+            crate::render::material::EditableMaterial,
         ))
         .id()
 }

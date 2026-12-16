@@ -1149,7 +1149,6 @@ fn close_passes(app: &mut App, entity: Entity) -> Result<()> {
     {
         graphics.pixels = None;
     }
-    // a mid-frame `background()` leaves the rest of the commands for another pass
     loop {
         process(app, entity)?;
         if !has_commands(app, entity) {

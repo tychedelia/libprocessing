@@ -848,7 +848,7 @@ pub fn create_custom(
     Ok(commands
         .spawn((
             UntypedMaterial(handle.untyped()),
-            crate::access::ShaderBindings::default(),
+            crate::render::material::EditableMaterial,
         ))
         .id())
 }

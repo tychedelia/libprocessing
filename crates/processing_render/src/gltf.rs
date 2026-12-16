@@ -333,7 +333,7 @@ pub fn material(
     let entity = world
         .spawn((
             UntypedMaterial(handle.untyped()),
-            crate::access::ShaderBindings::default(),
+            crate::render::material::EditableMaterial,
         ))
         .id();
     Ok(entity)

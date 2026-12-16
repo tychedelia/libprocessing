@@ -33,7 +33,7 @@ pub(crate) fn forget_closed_users(mut closed: ResMut<ClosedUsers>) {
     closed.clear();
 }
 
-/// Graphics other than `except` whose recorded commands use, or with `writes_only` write, `targets`.
+/// Graphics other than `except` whose recorded commands touch `targets`, or only write them.
 fn users(
     world: &mut World,
     targets: &HashSet<ResourceId>,

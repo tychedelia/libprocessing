@@ -8,7 +8,7 @@ use crate::render::command::{CommandBuffer, Read};
 pub struct QueuedAccess {
     reads: HashSet<ResourceId>,
     writes: HashSet<ResourceId>,
-    /// Writes computed on the GPU rather than copied from a CPU copy.
+    /// Resources written by GPU work, excluding CPU copies.
     gpu_writes: HashSet<ResourceId>,
 }
 

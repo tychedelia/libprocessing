@@ -197,7 +197,7 @@ pub(crate) fn seal(world: &mut World) {
 }
 
 impl OpenWrite {
-    /// Merges `write` into this one, handing it back when the two can't merge.
+    /// Merges a compatible write, or returns the incoming one.
     fn join(&mut self, write: OpenWrite) -> Result<(), OpenWrite> {
         match (self, write) {
             (
@@ -223,7 +223,7 @@ impl OpenWrite {
     }
 }
 
-/// Merges `write` into the pending write of `entity`, or makes it a new pending write.
+/// Adds a CPU write to the pending copies.
 fn pending_write(world: &mut World, entity: Entity, write: OpenWrite) {
     let camera = camera(world);
     let mut pending = world.resource_mut::<PendingWrites>();
@@ -284,7 +284,7 @@ pub fn queue_image_write(
     pending_write(app.world_mut(), entity, OpenWrite::Image { target, rect });
 }
 
-/// Turns open CPU writes into copies from staging buffers.
+/// Staging resources for pending CPU copies.
 #[derive(SystemParam)]
 struct Staging<'w, 's> {
     pending: ResMut<'w, PendingWrites>,

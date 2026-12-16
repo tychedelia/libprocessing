@@ -38,14 +38,14 @@ impl DestroyKind {
             Self::Image => entity.contains::<crate::image::Image>(),
             Self::Light => entity.contains::<crate::light::ProcessingLight>(),
             Self::Geometry => entity.contains::<crate::geometry::Geometry>(),
-            Self::Material => entity.contains::<crate::render::material::UntypedMaterial>(),
+            Self::Material => entity.contains::<crate::render::material::EditableMaterial>(),
             Self::Buffer => entity.contains::<crate::compute::Buffer>(),
             Self::Particles => entity.contains::<crate::particles::Particles>(),
         }
     }
 }
 
-/// The destroy `entity` gets for `kind`: an image that is also a surface is destroyed as a surface.
+/// The canonical destroy kind for `entity`, which must have the role `kind` names.
 fn canonical(world: &World, entity: Entity, kind: DestroyKind) -> Result<DestroyKind> {
     let entity = world.get_entity(entity).map_err(|_| kind.not_found())?;
     if !kind.matches(entity) {
@@ -97,7 +97,6 @@ pub fn run_pending(world: &mut World) {
         .map(|(entity, pending)| (entity, pending.0))
         .collect();
     for (entity, kind) in pending {
-        // an earlier destroy in this pass can despawn what it owned
         if world.get::<PendingDestroy>(entity).is_none() || crate::access::in_use(world, entity) {
             continue;
         }

@@ -8,6 +8,11 @@ use std::ops::Deref;
 use crate::material::ProcessingMaterial;
 use crate::material::custom::{CustomMaterial, CustomMaterial3d};
 
+/// A material wrapper sketches create and edit, as opposed to a draw entity carrying its material.
+#[derive(Component, Default)]
+#[require(crate::access::ShaderBindings)]
+pub struct EditableMaterial;
+
 #[derive(Component, Deref)]
 pub struct UntypedMaterial(pub UntypedHandle);
 

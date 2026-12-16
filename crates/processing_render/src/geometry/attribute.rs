@@ -180,8 +180,8 @@ pub struct Attribute {
 }
 
 impl Attribute {
+    /// An attribute whose name lives as long as the app, as attributes are interned.
     pub fn new(name: impl Into<String>, format: AttributeFormat) -> Self {
-        // leaked for a 'static name; attributes are never unloaded and are few.
         let name: &'static str = Box::leak(name.into().into_boxed_str());
         let id = hash_attr_name(name);
         let inner = MeshVertexAttribute::new(name, id, format.to_vertex_format());
@@ -210,10 +210,6 @@ impl Attribute {
             format,
             inner,
         }
-    }
-
-    pub fn id(&self) -> u64 {
-        hash_attr_name(self.name)
     }
 }
 
@@ -352,17 +348,21 @@ pub fn create(
         }
         return Ok(entity);
     }
-    let attribute = Attribute::new(name, format);
-    let id = MeshVertexAttributeId::from(attribute.inner);
+    let id = MeshVertexAttributeId::from(MeshVertexAttribute::new(
+        "",
+        hash_attr_name(&name),
+        format.to_vertex_format(),
+    ));
     if let Some(other) = attributes
         .iter()
         .find(|other| MeshVertexAttributeId::from(other.inner) == id)
     {
         return Err(ProcessingError::InvalidArgument(format!(
-            "attribute '{}' collides with attribute '{}'; choose another name",
-            attribute.name, other.name
+            "attribute '{name}' collides with attribute '{}'; choose another name",
+            other.name
         )));
     }
+    let attribute = Attribute::new(name, format);
     let name = attribute.name;
     let entity = commands.spawn(attribute).id();
     registry.by_name.insert(name, (entity, format));
@@ -382,7 +382,7 @@ pub fn find(
     })
 }
 
-/// Attributes are interned for the app's lifetime, so this only checks `entity` is one.
+/// Validates an interned attribute handle; attributes live as long as the app.
 pub fn destroy(In(entity): In<Entity>, attributes: Query<&Attribute>) -> Result<()> {
     attributes
         .get(entity)
