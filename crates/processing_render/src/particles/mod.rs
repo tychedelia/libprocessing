@@ -650,9 +650,11 @@ pub fn particles_create_from_geometry(
 
 pub fn particles_destroy(entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        crate::destroy::request(app.world_mut(), entity, move |world| {
-            world.run_system_cached_with(destroy, entity).unwrap()
-        })
+        crate::destroy::request(
+            app.world_mut(),
+            entity,
+            crate::destroy::DestroyKind::Particles,
+        )
     })
 }
 

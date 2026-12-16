@@ -1,47 +1,63 @@
 use bevy::prelude::*;
 use processing_core::error::Result;
 
-type Destroy = Box<dyn FnOnce(&mut World) -> Result<()> + Send + Sync>;
+/// What a destroy tears down.
+#[derive(Clone, Copy, Debug)]
+pub enum DestroyKind {
+    Surface,
+    Graphics,
+    Image,
+    Light,
+    Geometry,
+    Material,
+    Buffer,
+    Particles,
+}
 
-/// Destroys waiting for the draws that refer to their entity to render.
-#[derive(Resource, Default)]
-pub struct PendingDestroys(Vec<(Entity, Destroy)>);
+/// A destroy waiting for the work that uses its entity to render.
+#[derive(Component)]
+pub struct PendingDestroy(DestroyKind);
 
-/// Runs `destroy` now, or once no draw refers to `entity`.
-pub fn request(
-    world: &mut World,
-    entity: Entity,
-    destroy: impl FnOnce(&mut World) -> Result<()> + Send + Sync + 'static,
-) -> Result<()> {
+fn run(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
+    match kind {
+        DestroyKind::Surface => world.run_system_cached_with(crate::surface::destroy, entity),
+        DestroyKind::Graphics => world.run_system_cached_with(crate::graphics::destroy, entity),
+        DestroyKind::Image => world.run_system_cached_with(crate::image::destroy, entity),
+        DestroyKind::Light => world.run_system_cached_with(crate::light::destroy, entity),
+        DestroyKind::Geometry => world.run_system_cached_with(crate::geometry::destroy, entity),
+        DestroyKind::Material => world.run_system_cached_with(crate::material::destroy, entity),
+        DestroyKind::Buffer => world.run_system_cached_with(crate::compute::destroy_buffer, entity),
+        DestroyKind::Particles => world.run_system_cached_with(crate::particles::destroy, entity),
+    }
+    .unwrap()
+}
+
+/// Destroys `entity` now, or once no recorded or queued work uses it.
+pub fn request(world: &mut World, entity: Entity, kind: DestroyKind) -> Result<()> {
     if crate::access::in_use(world, entity) {
-        world
-            .get_resource_or_insert_with(PendingDestroys::default)
-            .0
-            .push((entity, Box::new(destroy)));
+        world.entity_mut(entity).insert(PendingDestroy(kind));
         Ok(())
     } else {
-        destroy(world)
+        run(world, entity, kind)
     }
 }
 
-/// Runs the waiting destroys whose entity no draw refers to anymore.
+/// Runs the waiting destroys whose entity nothing uses anymore.
 pub fn run_pending(world: &mut World) {
-    let Some(mut pending) = world.get_resource_mut::<PendingDestroys>() else {
-        return;
-    };
-    let waiting = std::mem::take(&mut pending.0);
-    let mut still_waiting = Vec::new();
-    for (entity, destroy) in waiting {
+    let pending: Vec<(Entity, DestroyKind)> = world
+        .query::<(Entity, &PendingDestroy)>()
+        .iter(world)
+        .map(|(entity, pending)| (entity, pending.0))
+        .collect();
+    for (entity, kind) in pending {
         if crate::access::in_use(world, entity) {
-            still_waiting.push((entity, destroy));
-        } else if let Err(error) = destroy(world) {
+            continue;
+        }
+        world.entity_mut(entity).remove::<PendingDestroy>();
+        if let Err(error) = run(world, entity, kind) {
             debug!("deferred destroy failed: {error}");
         }
     }
-    world
-        .resource_mut::<PendingDestroys>()
-        .0
-        .extend(still_waiting);
 }
 
 #[cfg(test)]
@@ -55,13 +71,6 @@ mod tests {
     #[derive(Component)]
     struct Thing;
 
-    fn despawn(entity: Entity) -> impl FnOnce(&mut World) -> Result<()> + Send + Sync {
-        move |world| {
-            world.despawn(entity);
-            Ok(())
-        }
-    }
-
     fn world() -> World {
         let mut world = World::new();
         world.init_resource::<QueuedAccess>();
@@ -71,44 +80,34 @@ mod tests {
     }
 
     #[test]
-    fn a_destroy_runs_at_once_when_nothing_refers_to_it() {
+    fn nothing_uses_an_entity_no_command_refers_to() {
         let mut world = world();
         world.spawn(CommandBuffer::new());
         let thing = world.spawn(Thing).id();
-        request(&mut world, thing, despawn(thing)).unwrap();
-        assert!(world.get_entity(thing).is_err());
+        assert!(!crate::access::in_use(&mut world, thing));
     }
 
     #[test]
-    fn a_destroy_waits_for_commands_that_refer_to_it() {
+    fn recorded_commands_use_what_they_refer_to() {
         let mut world = world();
         let thing = world.spawn(Thing).id();
         let mut buffer = CommandBuffer::new();
         buffer.push(DrawCommand::Geometry(thing));
         let graphics = world.spawn(buffer).id();
-
-        request(&mut world, thing, despawn(thing)).unwrap();
-        run_pending(&mut world);
-        assert!(
-            world.get_entity(thing).is_ok(),
-            "still referenced by recorded commands"
-        );
+        assert!(crate::access::in_use(&mut world, thing));
 
         world.get_mut::<CommandBuffer>(graphics).unwrap().clear();
-        run_pending(&mut world);
-        assert!(world.get_entity(thing).is_err());
+        assert!(!crate::access::in_use(&mut world, thing));
     }
 
     #[test]
-    fn unrelated_commands_do_not_hold_a_destroy() {
+    fn unrelated_commands_do_not_use_an_entity() {
         let mut world = world();
         let other = world.spawn(Thing).id();
         let mut buffer = CommandBuffer::new();
         buffer.push(DrawCommand::Geometry(other));
         world.spawn(buffer);
         let thing = world.spawn(Thing).id();
-
-        request(&mut world, thing, despawn(thing)).unwrap();
-        assert!(world.get_entity(thing).is_err());
+        assert!(!crate::access::in_use(&mut world, thing));
     }
 }

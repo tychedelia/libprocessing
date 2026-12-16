@@ -355,7 +355,12 @@ pub fn apply_to_image(app: &mut App, image: Entity, filter: Entity) -> Processin
         .world_mut()
         .run_system_cached_with(run_image_pass, (texture, pass))
         .unwrap()?;
-    crate::compute::invalidate(app.world_mut(), filter_access.written());
+    app.world_mut()
+        .run_system_cached_with(
+            crate::compute::invalidate,
+            filter_access.written().collect(),
+        )
+        .unwrap();
     Ok(())
 }
 

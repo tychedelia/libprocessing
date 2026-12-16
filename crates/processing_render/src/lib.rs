@@ -140,7 +140,15 @@ impl Plugin for ProcessingRenderPlugin {
             .add_systems(First, (activate_cameras, access::forget_closed_users))
             .add_systems(Last, (unqueue, particles::hide_draws))
             .init_schedule(Extracted)
-            .add_systems(Extracted, (render::despawn_retired, destroy::run_pending))
+            .add_systems(
+                Extracted,
+                (
+                    compute::invalidate_gpu_writes,
+                    render::despawn_retired,
+                    destroy::run_pending,
+                )
+                    .chain(),
+            )
             .add_systems(
                 Update,
                 (
@@ -406,11 +414,11 @@ pub fn surface_create_from_canvas(
 
 pub fn surface_destroy(surface_entity: Entity) -> error::Result<()> {
     app_mut(|app| {
-        destroy::request(app.world_mut(), surface_entity, move |world| {
-            world
-                .run_system_cached_with(surface::destroy, surface_entity)
-                .unwrap()
-        })
+        destroy::request(
+            app.world_mut(),
+            surface_entity,
+            destroy::DestroyKind::Surface,
+        )
     })
 }
 
@@ -748,11 +756,11 @@ pub fn graphics_destroy(graphics_entity: Entity) -> error::Result<()> {
         {
             buffer.clear();
         }
-        destroy::request(app.world_mut(), graphics_entity, move |world| {
-            world
-                .run_system_cached_with(graphics::destroy, graphics_entity)
-                .unwrap()
-        })
+        destroy::request(
+            app.world_mut(),
+            graphics_entity,
+            destroy::DestroyKind::Graphics,
+        )
     })
 }
 
@@ -1665,13 +1673,7 @@ pub fn image_set_sampler(entity: Entity, filter: u8, wrap_x: u8, wrap_y: u8) -> 
 
 /// Destroy an existing image and free its resources.
 pub fn image_destroy(entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        destroy::request(app.world_mut(), entity, move |world| {
-            world
-                .run_system_cached_with(image::destroy, entity)
-                .unwrap()
-        })
-    })
+    app_mut(|app| destroy::request(app.world_mut(), entity, destroy::DestroyKind::Image))
 }
 
 /// A strength of 1 lights a white matte surface facing the light to white.
@@ -1789,13 +1791,7 @@ pub fn graphics_immediate_light(
 }
 
 pub fn light_destroy(entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        destroy::request(app.world_mut(), entity, move |world| {
-            world
-                .run_system_cached_with(light::destroy, entity)
-                .unwrap()
-        })
-    })
+    app_mut(|app| destroy::request(app.world_mut(), entity, destroy::DestroyKind::Light))
 }
 
 pub fn geometry_layout_create() -> error::Result<Entity> {
@@ -2105,13 +2101,7 @@ pub fn geometry_get_indices(entity: Entity, start: usize, end: usize) -> error::
 }
 
 pub fn geometry_destroy(entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        destroy::request(app.world_mut(), entity, move |world| {
-            world
-                .run_system_cached_with(geometry::destroy, entity)
-                .unwrap()
-        })
-    })
+    app_mut(|app| destroy::request(app.world_mut(), entity, destroy::DestroyKind::Geometry))
 }
 
 pub fn geometry_set_vertex(entity: Entity, index: u32, position: Vec3) -> error::Result<()> {
@@ -2537,13 +2527,7 @@ pub fn material_set_blend_mode(
 }
 
 pub fn material_destroy(entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        destroy::request(app.world_mut(), entity, move |world| {
-            world
-                .run_system_cached_with(material::destroy, entity)
-                .unwrap()
-        })
-    })
+    app_mut(|app| destroy::request(app.world_mut(), entity, destroy::DestroyKind::Material))
 }
 
 pub fn surface_focused(entity: Entity) -> error::Result<bool> {
@@ -3061,13 +3045,7 @@ fn buffer_read_range(entity: Entity, offset: u64, len: u64) -> error::Result<Vec
 }
 
 pub fn buffer_destroy(entity: Entity) -> error::Result<()> {
-    app_mut(|app| {
-        destroy::request(app.world_mut(), entity, move |world| {
-            world
-                .run_system_cached_with(compute::destroy_buffer, entity)
-                .unwrap()
-        })
-    })
+    app_mut(|app| destroy::request(app.world_mut(), entity, destroy::DestroyKind::Buffer))
 }
 
 pub fn compute_create(shader_entity: Entity) -> error::Result<Entity> {
@@ -3150,7 +3128,9 @@ pub fn compute_dispatch(entity: Entity, x: u32, y: u32, z: u32) -> error::Result
                 .unwrap()?;
         }
         if !queued {
-            compute::invalidate(app.world_mut(), set.written());
+            app.world_mut()
+                .run_system_cached_with(compute::invalidate, set.written().collect())
+                .unwrap();
         }
         Ok(())
     })

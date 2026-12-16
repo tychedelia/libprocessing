@@ -37,12 +37,7 @@ impl Plugin for ComputePlugin {
                 .init_resource::<UpdateUploads>()
                 .add_systems(
                     bevy::render::ExtractSchedule,
-                    (
-                        crate::image::upload_pending,
-                        extract_uploads,
-                        invalidate_gpu_writes,
-                    )
-                        .chain(),
+                    (crate::image::upload_pending, extract_uploads).chain(),
                 )
                 .add_systems(
                     bevy::render::Render,
@@ -324,38 +319,54 @@ pub fn read_buffer_gpu(
     Ok(bytes)
 }
 
-fn invalidate_gpu_writes(mut main_world: ResMut<bevy::render::MainWorld>) {
-    let written = main_world
-        .resource_mut::<crate::access::QueuedAccess>()
-        .take_gpu_writes();
-    invalidate(&mut main_world, written);
+/// The CPU copies of buffers and images, by the asset they mirror.
+#[derive(SystemParam)]
+pub struct CpuCopies<'w, 's> {
+    owners: Res<'w, crate::access::AssetOwners>,
+    buffers: Query<'w, 's, &'static mut Buffer>,
+    images: Query<'w, 's, &'static mut crate::image::Image>,
+}
+
+impl CpuCopies<'_, '_> {
+    /// Marks the CPU copies of the buffers and images in `written` as stale.
+    fn invalidate(&mut self, written: impl IntoIterator<Item = crate::access::ResourceId>) {
+        use crate::access::ResourceId;
+        for id in written {
+            let Some(owner) = self.owners.get(&id) else {
+                continue;
+            };
+            match id {
+                ResourceId::Buffer(_) => {
+                    if let Ok(mut buffer) = self.buffers.get_mut(owner)
+                        && buffer.synced
+                    {
+                        buffer.synced = false;
+                    }
+                }
+                ResourceId::Image(_) => {
+                    if let Ok(mut image) = self.images.get_mut(owner)
+                        && image.coherence != crate::image::Coherence::GpuAhead
+                    {
+                        image.coherence = crate::image::Coherence::GpuAhead;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Marks stale the CPU copies of what the update just extracted computes on the GPU.
+pub(crate) fn invalidate_gpu_writes(
+    mut queued: ResMut<crate::access::QueuedAccess>,
+    mut copies: CpuCopies,
+) {
+    copies.invalidate(queued.take_gpu_writes());
 }
 
 /// Marks the CPU copies of the buffers and images in `written` as stale.
-pub fn invalidate(world: &mut World, written: impl IntoIterator<Item = crate::access::ResourceId>) {
-    use crate::access::{AssetOwners, ResourceId as Id};
-    for id in written {
-        let Some(owner) = world.resource::<AssetOwners>().get(&id) else {
-            continue;
-        };
-        match id {
-            Id::Buffer(_) => {
-                if let Some(mut buffer) = world.get_mut::<Buffer>(owner)
-                    && buffer.synced
-                {
-                    buffer.synced = false;
-                }
-            }
-            Id::Image(_) => {
-                if let Some(mut image) = world.get_mut::<crate::image::Image>(owner)
-                    && image.coherence != crate::image::Coherence::GpuAhead
-                {
-                    image.coherence = crate::image::Coherence::GpuAhead;
-                }
-            }
-            _ => {}
-        }
-    }
+pub fn invalidate(In(written): In<Vec<crate::access::ResourceId>>, mut copies: CpuCopies) {
+    copies.invalidate(written);
 }
 
 pub fn destroy_buffer(In(entity): In<Entity>, mut commands: Commands) -> ProcessingResult<()> {
