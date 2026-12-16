@@ -6,9 +6,9 @@ use bevy::{
     render::storage::ShaderBuffer,
 };
 
-use super::{MaterialBindings, MaterialShader};
+use super::{MaterialShader, ShaderBindings};
 use crate::{
-    compute::{Buffer, Compute, MeshBindingRef},
+    compute::Buffer,
     geometry::Geometry,
     image::Image,
     particles::{Particles, grid::Grid},
@@ -133,11 +133,9 @@ pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
     if let Some(shader) = world.get::<MaterialShader>(entity) {
         members(world, shader.0, false, f);
     }
-    if let Some(bindings) = world.get::<MaterialBindings>(entity) {
-        for (bound, writes) in bindings.iter() {
-            for &bound in bound {
-                members(world, bound, writes, f);
-            }
+    if let Some(bindings) = world.get::<ShaderBindings>(entity) {
+        for bound in bindings.iter() {
+            members(world, bound.entity, bound.writes, f);
         }
     }
     if let Some(base) = standard_base(world, entity) {
@@ -158,13 +156,6 @@ pub fn uses(world: &World, entity: Entity, f: &mut impl FnMut(Dependency)) {
                 id,
                 writes: false,
             });
-        }
-    }
-    if let Some(compute) = world.get::<Compute>(entity) {
-        for binding in compute.mesh_bindings.values() {
-            let (MeshBindingRef::Attribute { geom, .. } | MeshBindingRef::Index { geom }) =
-                *binding;
-            members(world, geom, false, f);
         }
     }
 }

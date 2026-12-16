@@ -96,13 +96,13 @@ pub fn create_pbr(
 
 pub fn set_property(
     In((entity, name, value)): In<(Entity, String, ShaderValue)>,
-    material_handles: Query<&UntypedMaterial>,
+    mut material_handles: Query<(&UntypedMaterial, &mut crate::access::ShaderBindings)>,
     images: Query<&crate::image::Image>,
     mut extended_materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, ProcessingMaterial>>>,
     mut particles_materials: ResMut<Assets<crate::particles::material::ParticlesMaterial>>,
     mut custom_materials: ResMut<Assets<custom::CustomMaterial>>,
     bindable: crate::shader_property::Bindable,
-) -> error::Result<crate::shader_property::Tracking> {
+) -> error::Result<()> {
     let texture_handle = match &value {
         ShaderValue::Texture(img_entity) => Some(
             images
@@ -114,8 +114,8 @@ pub fn set_property(
         _ => None,
     };
 
-    let untyped = material_handles
-        .get(entity)
+    let (untyped, mut tracked) = material_handles
+        .get_mut(entity)
         .map_err(|_| ProcessingError::MaterialNotFound)?;
 
     if let Ok(handle) = untyped
@@ -126,8 +126,7 @@ pub fn set_property(
         let mut extended = extended_materials
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
-        pbr::set_property(&mut extended.base, &name, &value, texture_handle)?;
-        return Ok(Vec::new());
+        return pbr::set_property(&mut extended.base, &name, &value, texture_handle);
     }
 
     if let Ok(handle) = untyped
@@ -138,8 +137,7 @@ pub fn set_property(
         let mut extended = particles_materials
             .get_mut(&handle)
             .ok_or(ProcessingError::MaterialNotFound)?;
-        pbr::set_property(&mut extended.base, &name, &value, texture_handle)?;
-        return Ok(Vec::new());
+        return pbr::set_property(&mut extended.base, &name, &value, texture_handle);
     }
 
     if let Ok(handle) = untyped.0.clone().try_typed::<custom::CustomMaterial>() {
@@ -153,7 +151,8 @@ pub fn set_property(
             &value,
             &bindable,
         )?;
-        return Ok(assignment.commit_to_shader(&mut mat.shader));
+        assignment.commit_to_shader(&mut mat.shader, &mut tracked);
+        return Ok(());
     }
 
     Err(ProcessingError::MaterialNotFound)

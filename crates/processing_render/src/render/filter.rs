@@ -74,6 +74,7 @@ pub mod threshold {
 }
 
 #[derive(Component)]
+#[require(crate::access::ShaderBindings)]
 pub struct Filter {
     pub shader: DynamicShader,
     pub entry_point: String,

@@ -9,6 +9,7 @@ use crate::material::ProcessingMaterial;
 use crate::material::custom::{CustomMaterial, CustomMaterial3d};
 
 #[derive(Component, Deref)]
+#[require(crate::access::ShaderBindings)]
 pub struct UntypedMaterial(pub UntypedHandle);
 
 pub type ProcessingExtendedMaterial = ExtendedMaterial<StandardMaterial, ProcessingMaterial>;

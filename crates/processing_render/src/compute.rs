@@ -381,6 +381,7 @@ pub enum ResolvedMeshBinding {
 }
 
 #[derive(Component)]
+#[require(crate::access::ShaderBindings)]
 pub struct Compute {
     pub shader: DynamicShader,
     pub entry_point: String,

@@ -7,6 +7,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy_naga_reflect::dynamic_shader::DynamicShader;
 use bevy_naga_reflect::reflect::ParameterCategory;
 
+use crate::access::{Bound, ShaderBindings};
 use crate::compute::{Buffer, Compute, MeshBindingRef};
 use crate::geometry::{Attribute, Geometry};
 use crate::image::Image as PImage;
@@ -54,14 +55,17 @@ impl Bindable<'_, '_> {
     }
 }
 
-/// What each binding name tracks afterwards: its entities, and whether the shader writes them.
-pub type Tracking = Vec<(String, Vec<Entity>, bool)>;
+/// A resource bound to a parameter, with the entity it came from.
+struct Binding {
+    name: String,
+    resource: Resource,
+    bound: Bound,
+}
 
 /// A checked change to what a shader binds, applied whole or not at all.
 pub(crate) struct Assignment {
-    resources: Vec<(String, Resource)>,
+    bindings: Vec<Binding>,
     fields: Vec<(FieldPath, Box<dyn PartialReflect>)>,
-    tracking: Tracking,
 }
 
 impl Assignment {
@@ -73,9 +77,8 @@ impl Assignment {
         bindable: &Bindable,
     ) -> ProcessingResult<Self> {
         let mut assignment = Self {
-            resources: Vec::new(),
+            bindings: Vec::new(),
             fields: Vec::new(),
-            tracking: Vec::new(),
         };
         match value {
             ShaderValue::Buffer(entity) => {
@@ -100,16 +103,11 @@ impl Assignment {
                     .images
                     .get(*entity)
                     .map_err(|_| ProcessingError::ImageNotFound)?;
-                assignment
-                    .resources
-                    .push((name.to_string(), Resource::Image(image.handle.clone())));
                 let writes = matches!(
                     category,
                     ParameterCategory::StorageTexture { read_only: false }
                 );
-                assignment
-                    .tracking
-                    .push((name.to_string(), vec![*entity], writes));
+                assignment.bind(name, Resource::Image(image.handle.clone()), *entity, writes);
             }
             ShaderValue::MeshAttribute(geom, attribute) => {
                 if target != Target::Compute {
@@ -199,11 +197,16 @@ impl Assignment {
         Ok(())
     }
 
+    fn bind(&mut self, name: &str, resource: Resource, entity: Entity, writes: bool) {
+        self.bindings.push(Binding {
+            name: name.to_string(),
+            resource,
+            bound: Bound { entity, writes },
+        });
+    }
+
     fn mesh(&mut self, name: &str, mesh: MeshBindingRef, geometry: Entity) {
-        self.resources
-            .push((name.to_string(), Resource::Mesh(mesh)));
-        self.tracking
-            .push((name.to_string(), vec![geometry], false));
+        self.bind(name, Resource::Mesh(mesh), geometry, false);
     }
 
     fn buffer(
@@ -223,10 +226,13 @@ impl Assignment {
             .buffers
             .get(entity)
             .map_err(|_| ProcessingError::BufferNotFound)?;
-        self.resources
-            .push((name.to_string(), Resource::Buffer(buffer.handle.clone())));
         let writes = matches!(category, ParameterCategory::Storage { read_only: false });
-        self.tracking.push((name.to_string(), vec![entity], writes));
+        self.bind(
+            name,
+            Resource::Buffer(buffer.handle.clone()),
+            entity,
+            writes,
+        );
         Ok(())
     }
 
@@ -236,8 +242,15 @@ impl Assignment {
         shader: &mut DynamicShader,
         mut meshes: Option<&mut HashMap<String, MeshBindingRef>>,
         mut columns: Option<&mut HashSet<String>>,
-    ) -> Tracking {
-        for (name, resource) in self.resources {
+        tracked: &mut ShaderBindings,
+    ) {
+        for Binding {
+            name,
+            resource,
+            bound,
+        } in self.bindings
+        {
+            tracked.bind(name.clone(), Some(bound));
             if let Some(meshes) = meshes.as_deref_mut() {
                 meshes.remove(&name);
             }
@@ -260,21 +273,20 @@ impl Assignment {
                 field.apply(&*value);
             }
         }
-        self.tracking
     }
 
-    pub(crate) fn commit_to_compute(self, compute: &mut Compute) -> Tracking {
+    pub(crate) fn commit_to_compute(self, compute: &mut Compute, tracked: &mut ShaderBindings) {
         let Compute {
             shader,
             mesh_bindings,
             column_bindings,
             ..
         } = compute;
-        self.commit(shader, Some(mesh_bindings), Some(column_bindings))
+        self.commit(shader, Some(mesh_bindings), Some(column_bindings), tracked)
     }
 
-    pub(crate) fn commit_to_shader(self, shader: &mut DynamicShader) -> Tracking {
-        self.commit(shader, None, None)
+    pub(crate) fn commit_to_shader(self, shader: &mut DynamicShader, tracked: &mut ShaderBindings) {
+        self.commit(shader, None, None, tracked)
     }
 }
 
@@ -309,13 +321,14 @@ fn require_read_only_storage(
     Ok(())
 }
 
+/// Sets a compute or filter parameter, returning whether `entity` is either.
 pub fn set_property(
     In((entity, name, value)): In<(Entity, String, ShaderValue)>,
-    mut computes: Query<&mut Compute>,
-    mut filters: Query<&mut Filter>,
+    mut computes: Query<(&mut Compute, &mut ShaderBindings)>,
+    mut filters: Query<(&mut Filter, &mut ShaderBindings), Without<Compute>>,
     bindable: Bindable,
-) -> ProcessingResult<Option<Tracking>> {
-    if let Ok(mut compute) = computes.get_mut(entity) {
+) -> ProcessingResult<bool> {
+    if let Ok((mut compute, mut tracked)) = computes.get_mut(entity) {
         let assignment = Assignment::resolve(
             &mut compute.bypass_change_detection().shader,
             Target::Compute,
@@ -323,9 +336,10 @@ pub fn set_property(
             &value,
             &bindable,
         )?;
-        return Ok(Some(assignment.commit_to_compute(&mut compute)));
+        assignment.commit_to_compute(&mut compute, &mut tracked);
+        return Ok(true);
     }
-    if let Ok(mut filter) = filters.get_mut(entity) {
+    if let Ok((mut filter, mut tracked)) = filters.get_mut(entity) {
         let assignment = Assignment::resolve(
             &mut filter.bypass_change_detection().shader,
             Target::Filter,
@@ -333,7 +347,8 @@ pub fn set_property(
             &value,
             &bindable,
         )?;
-        return Ok(Some(assignment.commit_to_shader(&mut filter.shader)));
+        assignment.commit_to_shader(&mut filter.shader, &mut tracked);
+        return Ok(true);
     }
-    Ok(None)
+    Ok(false)
 }

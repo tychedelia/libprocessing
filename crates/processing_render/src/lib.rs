@@ -2348,13 +2348,13 @@ fn bind_particles_buffers(
     entity: Entity,
     bindings: &[(ParticlesBufferSlot, Option<Entity>)],
 ) {
-    if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
-        let mut tracked = material
-            .entry::<access::MaterialBindings>()
-            .or_default()
-            .into_mut();
+    if let Some(mut tracked) = app.world_mut().get_mut::<access::ShaderBindings>(entity) {
         for &(slot, buffer) in bindings {
-            tracked.bind_entity(slot.binding(), buffer);
+            let bound = buffer.map(|entity| access::Bound {
+                entity,
+                writes: false,
+            });
+            tracked.bind(slot.binding(), bound);
         }
     }
     access::dependencies_changed(app.world_mut());
@@ -2469,17 +2469,9 @@ pub fn material_set(
     app_mut(|app| {
         access::edit_material(app, entity)?;
         let name = name.into();
-        let tracking = app
-            .world_mut()
+        app.world_mut()
             .run_system_cached_with(material::set_property, (entity, name, value))
             .unwrap()?;
-        if let Ok(mut material) = app.world_mut().get_entity_mut(entity) {
-            material
-                .entry::<access::MaterialBindings>()
-                .or_default()
-                .into_mut()
-                .track(tracking);
-        }
         access::dependencies_changed(app.world_mut());
         Ok(())
     })
@@ -3096,26 +3088,18 @@ pub fn shader_set(
         {
             access::edit_material(app, entity)?;
         }
-        let tracking = match app
+        let handled = app
             .world_mut()
             .run_system_cached_with(
                 shader_property::set_property,
                 (entity, name.clone(), value.clone()),
             )
-            .unwrap()?
-        {
-            Some(tracking) => tracking,
-            None => app
-                .world_mut()
+            .unwrap()?;
+        if !handled {
+            app.world_mut()
                 .run_system_cached_with(material::set_property, (entity, name, value))
-                .unwrap()?,
-        };
-        app.world_mut()
-            .entity_mut(entity)
-            .entry::<access::MaterialBindings>()
-            .or_default()
-            .into_mut()
-            .track(tracking);
+                .unwrap()?;
+        }
         access::dependencies_changed(app.world_mut());
         Ok(())
     })
