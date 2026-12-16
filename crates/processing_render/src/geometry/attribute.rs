@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use bevy::{
     asset::AssetMut,
-    mesh::{Indices, MeshVertexAttribute, VertexAttributeValues},
+    mesh::{Indices, MeshVertexAttribute, MeshVertexAttributeId, VertexAttributeValues},
     prelude::*,
     render::render_resource::VertexFormat,
 };
@@ -317,32 +317,55 @@ pub fn default_attribute_init(name: &str, format: AttributeFormat) -> Vec<f32> {
     }
 }
 
+/// Custom attributes by full name.
 #[derive(Resource, Default)]
 pub struct AttributeRegistry {
-    by_name: std::collections::HashMap<u64, (Entity, AttributeFormat)>,
+    by_name: std::collections::HashMap<&'static str, (Entity, AttributeFormat)>,
+}
+
+fn redeclared(name: &str, existing: AttributeFormat, format: AttributeFormat) -> ProcessingError {
+    ProcessingError::InvalidArgument(format!(
+        "attribute '{name}' was already declared as {existing:?}, cannot redeclare it as {format:?}"
+    ))
 }
 
 pub fn create(
     In((name, format)): In<(String, AttributeFormat)>,
     mut commands: Commands,
     builtins: Res<BuiltinAttributes>,
+    attributes: Query<&Attribute>,
     mut registry: ResMut<AttributeRegistry>,
 ) -> Result<Entity> {
     if let Some(entity) = builtins.by_name(&name) {
-        return Ok(entity);
-    }
-    let id = hash_attr_name(&name);
-    if let Some(&(entity, existing)) = registry.by_name.get(&id) {
+        let existing = attributes
+            .get(entity)
+            .map_err(|_| ProcessingError::InvalidEntity)?
+            .format;
         if existing != format {
-            return Err(ProcessingError::InvalidArgument(format!(
-                "attribute '{name}' was already declared as {existing:?}, cannot \
-                 redeclare it as {format:?}"
-            )));
+            return Err(redeclared(&name, existing, format));
         }
         return Ok(entity);
     }
-    let entity = commands.spawn(Attribute::new(name, format)).id();
-    registry.by_name.insert(id, (entity, format));
+    if let Some(&(entity, existing)) = registry.by_name.get(name.as_str()) {
+        if existing != format {
+            return Err(redeclared(&name, existing, format));
+        }
+        return Ok(entity);
+    }
+    let attribute = Attribute::new(name, format);
+    let id = MeshVertexAttributeId::from(attribute.inner);
+    if let Some(other) = attributes
+        .iter()
+        .find(|other| MeshVertexAttributeId::from(other.inner) == id)
+    {
+        return Err(ProcessingError::InvalidArgument(format!(
+            "attribute '{}' collides with attribute '{}'; choose another name",
+            attribute.name, other.name
+        )));
+    }
+    let name = attribute.name;
+    let entity = commands.spawn(attribute).id();
+    registry.by_name.insert(name, (entity, format));
     Ok(entity)
 }
 
@@ -354,14 +377,17 @@ pub fn find(
     builtins.by_name(&name).or_else(|| {
         registry
             .by_name
-            .get(&hash_attr_name(&name))
+            .get(name.as_str())
             .map(|(entity, _)| *entity)
     })
 }
 
-pub fn destroy(In(entity): In<Entity>, mut commands: Commands) -> Result<()> {
-    commands.entity(entity).despawn();
-    Ok(())
+/// Attributes are interned for the app's lifetime, so this only checks `entity` is one.
+pub fn destroy(In(entity): In<Entity>, attributes: Query<&Attribute>) -> Result<()> {
+    attributes
+        .get(entity)
+        .map(|_| ())
+        .map_err(|_| ProcessingError::InvalidEntity)
 }
 
 pub fn get_attribute(

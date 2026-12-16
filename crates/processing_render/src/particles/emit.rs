@@ -262,22 +262,18 @@ pub fn particles_gather(
     falloff_mode: u32,
     components: u32,
 ) -> error::Result<()> {
-    let (position, _capacity) = app_mut(|app| {
+    let (position, capacity) = app_mut(|app| {
         let world = app.world();
+        let builtins = world.resource::<geometry::BuiltinAttributes>();
         let field = world
             .get::<Particles>(particles_entity)
             .ok_or(error::ProcessingError::ParticlesNotFound)?;
-        for (&attr_entity, &buf_entity) in &field.buffers {
-            let attr = world
-                .get::<geometry::Attribute>(attr_entity)
-                .ok_or(error::ProcessingError::InvalidEntity)?;
-            if attr.name == "position" {
-                return Ok((buf_entity, field.capacity));
-            }
-        }
-        Err(error::ProcessingError::InvalidArgument(
-            "apply(neighbor) requires a `position` attribute".to_string(),
-        ))
+        let position = field.buffer(builtins.position).ok_or_else(|| {
+            error::ProcessingError::InvalidArgument(
+                "apply(neighbor) requires a `position` attribute".to_string(),
+            )
+        })?;
+        Ok((position, field.capacity))
     })?;
 
     if out == source || out == position {
@@ -299,7 +295,6 @@ pub fn particles_gather(
     compute_set(neighbor, "falloff_mode", ShaderValue::UInt(falloff_mode))?;
     compute_set(neighbor, "components", ShaderValue::UInt(components))?;
 
-    let capacity = _capacity;
     compute_dispatch(neighbor, capacity.div_ceil(WORKGROUP_SIZE), 1, 1)
 }
 

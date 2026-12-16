@@ -234,6 +234,9 @@ pub fn create(
 ) -> Result<Entity> {
     let mut buffers = HashMap::with_capacity(attribute_entities.len());
     for attr_entity in attribute_entities {
+        if buffers.contains_key(&attr_entity) {
+            continue;
+        }
         let attr = attributes
             .get(attr_entity)
             .map_err(|_| ProcessingError::InvalidEntity)?;
@@ -286,6 +289,9 @@ pub fn create_from_geometry(
 
     let mut buffers = HashMap::with_capacity(attribute_entities.len());
     for attr_entity in attribute_entities {
+        if buffers.contains_key(&attr_entity) {
+            continue;
+        }
         let attr = attributes
             .get(attr_entity)
             .map_err(|_| ProcessingError::InvalidEntity)?;
@@ -552,28 +558,7 @@ pub fn materialize_attribute(
         let particles = particles_q
             .get(particles_entity)
             .map_err(|_| ProcessingError::ParticlesNotFound)?;
-        let existing = match particles.buffers.get(&attribute_entity).copied() {
-            Some(buf) => Some(buf),
-            None => {
-                let mut hit = None;
-                for (&e, &buf) in &particles.buffers {
-                    let Ok(other) = attributes.get(e) else {
-                        continue;
-                    };
-                    if other.name == attr.name {
-                        if other.format != attr.format {
-                            return Err(ProcessingError::InvalidArgument(format!(
-                                "attribute '{}' already present with a different format",
-                                attr.name
-                            )));
-                        }
-                        hit = Some(buf);
-                        break;
-                    }
-                }
-                hit
-            }
-        };
+        let existing = particles.buffer(attribute_entity);
         if let Some(buf) = existing {
             return match seed {
                 AttributeSeed::Ensure => Ok(buf),
