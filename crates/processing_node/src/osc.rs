@@ -16,12 +16,12 @@ fn entity(id: BigInt) -> Result<Entity> {
 
 #[napi(js_name = "oscCreate")]
 pub fn js_osc_create(port: u16) -> Result<BigInt> {
-    check(osc_create(port)).map(id)
+    check(osc_bind(port)).map(id)
 }
 
 #[napi(js_name = "oscPort")]
 pub fn js_osc_port(endpoint: BigInt) -> Result<u16> {
-    check(osc_port(entity(endpoint)?))
+    check(osc_local_port(entity(endpoint)?))
 }
 
 #[napi(js_name = "oscDestroy")]

@@ -19,7 +19,7 @@ pub struct ProcessingOscPeer {
 #[unsafe(no_mangle)]
 pub extern "C" fn processing_osc_create(port: u16) -> u64 {
     error::clear_error();
-    error::check(|| osc_create(port))
+    error::check(|| osc_bind(port))
         .map(Entity::to_bits)
         .unwrap_or(0)
 }
@@ -33,7 +33,7 @@ pub extern "C" fn processing_osc_destroy(endpoint: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn processing_osc_port(endpoint: u64) -> u16 {
     error::clear_error();
-    error::check(|| osc_port(entity(endpoint)?)).unwrap_or_default()
+    error::check(|| osc_local_port(entity(endpoint)?)).unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]

@@ -19,14 +19,14 @@ was_pressed = False
 
 
 def setup():
-    global endpoint
+    global osc
     size(640, 480)
     no_stroke()
-    endpoint = Osc(LISTEN_PORT)
-    print(f"listening on port {endpoint.port}, sending to {SEND_HOST}:{SEND_PORT}")
+    osc = Osc(LISTEN_PORT)
+    print(f"listening on port {LISTEN_PORT}, sending to {SEND_HOST}:{SEND_PORT}")
 
 
-def osc_event(port, msg):
+def osc_event(osc, msg):
     global latest_in
     latest_in = f"{msg}  from {msg.host}:{msg.port}"
 
@@ -36,10 +36,10 @@ def draw():
 
     # OSC OUT
     if mouse_x != pmouse_x or mouse_y != pmouse_y:
-        sent = endpoint.send(SEND_HOST, SEND_PORT, "/mouse", mouse_x / width, mouse_y / height)
+        sent = osc.send(SEND_HOST, SEND_PORT, "/mouse", mouse_x / width, mouse_y / height)
         latest_out = f"{sent}  to {sent.host}:{sent.port}"
     if mouse_is_pressed != was_pressed:
-        sent = endpoint.send(SEND_HOST, SEND_PORT, "/click", 1 if mouse_is_pressed else 0)
+        sent = osc.send(SEND_HOST, SEND_PORT, "/click", 1 if mouse_is_pressed else 0)
         latest_out = f"{sent}  to {sent.host}:{sent.port}"
         was_pressed = mouse_is_pressed
 
