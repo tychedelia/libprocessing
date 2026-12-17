@@ -400,6 +400,11 @@ impl GlfwContext {
             }
         }
 
+        if let Err(e) = processing_render::ci::tick() {
+            bevy::log::error!("CI capture failed: {e}");
+            return false;
+        }
+
         // Input is accumulated per-window above; commit it once for the frame.
         if input_flush().is_err() {
             return false;

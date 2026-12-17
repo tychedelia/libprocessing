@@ -40,6 +40,10 @@ def load_cases(only: list[str] | None = None) -> list[dict]:
             sys.exit(f"cases.toml: duplicate case {name!r}")
         if ("rust" in case) == ("python" in case):
             sys.exit(f"cases.toml: case {name!r} must set exactly one of `rust` or `python`")
+        frames = case["frame"] if isinstance(case["frame"], list) else [case["frame"]]
+        if not frames or not all(isinstance(f, int) and f > 0 for f in frames):
+            sys.exit(f"cases.toml: case {name!r} needs positive frame numbers")
+        case["frames"] = sorted(set(frames))
         seen.add(name)
         cases.append(case)
     if only:
@@ -48,6 +52,13 @@ def load_cases(only: list[str] | None = None) -> list[dict]:
             sys.exit(f"unknown case(s): {', '.join(sorted(unknown))}")
         cases = [c for c in cases if c["name"] in only]
     return cases
+
+
+def shots(case: dict) -> list[str]:
+    """The screenshot names a case writes: one per capture frame."""
+    if len(case["frames"]) == 1:
+        return [case["name"]]
+    return [f"{case['name']}@{f}" for f in case["frames"]]
 
 
 def run(cmd: list[str], cwd: Path, env: dict | None = None) -> None:
@@ -94,12 +105,14 @@ def cmd_render(args: argparse.Namespace) -> int:
     manifest = {"commit": git_head(root), "adapter": None, "cases": {}}
     for case in cases:
         name = case["name"]
-        png = out / f"{name}.png"
-        png.unlink(missing_ok=True)
+        pngs = [out / f"{shot}.png" for shot in shots(case)]
+        for png in pngs:
+            png.unlink(missing_ok=True)
+        template = out / (f"{name}.png" if len(pngs) == 1 else f"{name}@{{frame}}.png")
         env = {
             **os.environ,
-            "PROCESSING_CI_SCREENSHOT": str(png),
-            "PROCESSING_CI_FRAME": str(case["frame"]),
+            "PROCESSING_CI_SCREENSHOT": str(template),
+            "PROCESSING_CI_FRAME": ",".join(map(str, case["frames"])),
         }
         env.setdefault("PROCESSING_ASSET_ROOT", str(root / "assets"))
         if "rust" in case:
@@ -128,7 +141,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         elapsed = time.monotonic() - started
         (logs / f"{name}.log").write_text(log)
 
-        if code == 0 and png.exists():
+        if code == 0 and all(png.exists() for png in pngs):
             status = "ok"
         elif code == 0:
             status = "no-capture"
@@ -185,16 +198,16 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
     base_manifest, actual_manifest = read_manifest(baseline), read_manifest(actual)
     results = []
-    for case in load_cases():
-        name = case["name"]
+    for case, name in ((c, shot) for c in load_cases() for shot in shots(c)):
         base_png, actual_png, diff_png = (
             baseline / f"{name}.png",
             actual / f"{name}.png",
             diffs / f"{name}.png",
         )
-        render_status = actual_manifest["cases"].get(name, {}).get("status", "not rendered")
+        render_status = actual_manifest["cases"].get(case["name"], {}).get("status", "not rendered")
         result = {
             "name": name,
+            "case": case["name"],
             "source": case.get("rust") or case.get("python"),
             "kind": "rust" if "rust" in case else "python",
             "max_diff_percent": case["max_diff_percent"],
@@ -305,7 +318,7 @@ def render_html(report: dict, baseline: Path, actual: Path, diffs: Path, logs: P
             figures = figure("this PR", actual / f"{name}.png")
         log = ""
         if status == "error":
-            log_path = logs / f"{name}.log"
+            log_path = logs / f"{r['case']}.log"
             tail = "\n".join(log_path.read_text().splitlines()[-LOG_TAIL_LINES:]) if log_path.exists() else ""
             log = f"<pre>{html.escape(tail or 'no log captured')}</pre>"
         sections.append(f'<section>{title}<div class="figures">{figures}</div>{log}</section>')

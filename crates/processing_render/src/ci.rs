@@ -11,21 +11,38 @@ use processing_core::error::{ProcessingError, Result};
 
 pub const SCREENSHOT_ENV: &str = "PROCESSING_CI_SCREENSHOT";
 pub const FRAME_ENV: &str = "PROCESSING_CI_FRAME";
+pub const FRAME_PLACEHOLDER: &str = "{frame}";
 pub const DEFAULT_FRAME: u32 = 10;
 pub const FIXED_TIMESTEP: Duration = Duration::from_micros(16_667);
 
+/// Screenshots taken on the tick clock: a tick is one pass of the event loop,
+/// whether or not the sketch draws in it.
 #[derive(Resource, Debug)]
 pub struct CiCapture {
-    path: PathBuf,
-    frame: u32,
+    path: String,
+    pending: Vec<u32>,
     epoch: Instant,
     target: Option<Entity>,
-    frames_ended: u32,
-    done: bool,
+    ticks: u32,
 }
 
 pub fn enabled() -> bool {
     std::env::var_os(SCREENSHOT_ENV).is_some_and(|p| !p.is_empty())
+}
+
+fn parse_frames(s: &str) -> Result<Vec<u32>> {
+    let mut frames = s
+        .split(',')
+        .map(|f| f.trim().parse::<u32>().ok().filter(|n| *n > 0))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            ProcessingError::InvalidArgument(format!(
+                "{FRAME_ENV} must be a comma-separated list of positive integers, got {s:?}"
+            ))
+        })?;
+    frames.sort_unstable();
+    frames.dedup();
+    Ok(frames)
 }
 
 impl CiCapture {
@@ -33,22 +50,31 @@ impl CiCapture {
         let Some(path) = std::env::var_os(SCREENSHOT_ENV).filter(|p| !p.is_empty()) else {
             return Ok(None);
         };
-        let frame = match std::env::var(FRAME_ENV) {
-            Ok(s) => s.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
-                ProcessingError::InvalidArgument(format!(
-                    "{FRAME_ENV} must be a positive integer, got {s:?}"
-                ))
-            })?,
-            Err(_) => DEFAULT_FRAME,
+        let path = path.into_string().map_err(|p| {
+            ProcessingError::InvalidArgument(format!("{SCREENSHOT_ENV} is not unicode: {p:?}"))
+        })?;
+        let pending = match std::env::var(FRAME_ENV) {
+            Ok(s) => parse_frames(&s)?,
+            Err(_) => vec![DEFAULT_FRAME],
         };
+        if pending.len() > 1 && !path.contains(FRAME_PLACEHOLDER) {
+            return Err(ProcessingError::InvalidArgument(format!(
+                "{SCREENSHOT_ENV} must contain {FRAME_PLACEHOLDER} to capture several frames"
+            )));
+        }
         Ok(Some(Self {
-            path: path.into(),
-            frame,
+            path,
+            pending,
             epoch: Instant::now(),
             target: None,
-            frames_ended: 0,
-            done: false,
+            ticks: 0,
         }))
+    }
+
+    fn path_for(&self, frame: u32) -> PathBuf {
+        self.path
+            .replace(FRAME_PLACEHOLDER, &frame.to_string())
+            .into()
     }
 }
 
@@ -59,9 +85,8 @@ impl Plugin for CiPlugin {
         match CiCapture::from_env() {
             Ok(Some(capture)) => {
                 info!(
-                    "CI capture enabled: frame {} -> {}",
-                    capture.frame,
-                    capture.path.display()
+                    "CI capture enabled: frames {:?} -> {}",
+                    capture.pending, capture.path
                 );
                 let epoch = capture.epoch;
                 app.insert_resource(capture)
@@ -73,45 +98,53 @@ impl Plugin for CiPlugin {
     }
 }
 
+/// The first window graphics to finish a draw is the one captured.
 pub(crate) fn after_end_draw(app: &mut App, entity: Entity) -> Result<()> {
     let world = app.world_mut();
     let Some(capture) = world.get_resource::<CiCapture>() else {
         return Ok(());
     };
-    if capture.done {
+    if capture.target.is_some() {
         return Ok(());
     }
-    match capture.target {
-        Some(target) if target != entity => return Ok(()),
-        Some(_) => {}
-        None => {
-            let is_window = matches!(
-                world.get::<RenderTarget>(entity),
-                Some(RenderTarget::Window(_))
-            );
-            if !is_window {
-                return Ok(());
-            }
-            world.resource_mut::<CiCapture>().target = Some(entity);
-        }
+    if matches!(
+        world.get::<RenderTarget>(entity),
+        Some(RenderTarget::Window(_))
+    ) {
+        world.resource_mut::<CiCapture>().target = Some(entity);
     }
-
-    let mut capture = world.resource_mut::<CiCapture>();
-    capture.frames_ended += 1;
-    let now = capture.epoch + FIXED_TIMESTEP * capture.frames_ended;
-    let reached = capture.frames_ended >= capture.frame;
-    world.insert_resource(TimeUpdateStrategy::ManualInstant(now));
-    if !reached {
-        return Ok(());
-    }
-    let mut capture = world.resource_mut::<CiCapture>();
-    let path = capture.path.clone();
-    capture.done = true;
-
-    let (width, height, rgba) = readback_srgba8(app, entity)?;
-    write_png(&path, width, height, &rgba)?;
-    info!("CI capture written to {}", path.display());
     Ok(())
+}
+
+/// Starts the next tick: writes the screenshots due after the tick that just ended,
+/// then moves the clock forward.
+pub fn tick() -> Result<()> {
+    app_mut(|app| {
+        let Some(capture) = app.world().get_resource::<CiCapture>() else {
+            return Ok(());
+        };
+        let ticks = capture.ticks;
+        let due = capture.pending.iter().take_while(|f| **f <= ticks).count();
+        if due > 0
+            && let Some(target) = capture.target
+        {
+            let (width, height, rgba) = readback_srgba8(app, target)?;
+            let mut capture = app.world_mut().resource_mut::<CiCapture>();
+            let frames: Vec<u32> = capture.pending.drain(..due).collect();
+            for frame in frames {
+                let path = capture.path_for(frame);
+                write_png(&path, width, height, &rgba)?;
+                info!("CI capture written to {}", path.display());
+            }
+        }
+
+        let world = app.world_mut();
+        let mut capture = world.resource_mut::<CiCapture>();
+        let now = capture.epoch + FIXED_TIMESTEP * capture.ticks;
+        capture.ticks += 1;
+        world.insert_resource(TimeUpdateStrategy::ManualInstant(now));
+        Ok(())
+    })
 }
 
 pub fn done() -> bool {
@@ -119,7 +152,7 @@ pub fn done() -> bool {
         Ok(app
             .world()
             .get_resource::<CiCapture>()
-            .is_some_and(|c| c.done))
+            .is_some_and(|c| c.pending.is_empty()))
     })
     .unwrap_or(false)
 }
@@ -169,4 +202,22 @@ pub(crate) fn write_png(
         .map_err(png_err)?
         .write_image_data(rgba)
         .map_err(png_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_sorted_and_deduplicated() {
+        assert_eq!(parse_frames("60, 20,20").unwrap(), vec![20, 60]);
+        assert_eq!(parse_frames("30").unwrap(), vec![30]);
+    }
+
+    #[test]
+    fn frames_must_be_positive_integers() {
+        assert!(parse_frames("0").is_err());
+        assert!(parse_frames("10,").is_err());
+        assert!(parse_frames("ten").is_err());
+    }
 }
