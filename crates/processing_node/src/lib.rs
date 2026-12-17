@@ -1,3 +1,5 @@
+pub mod osc;
+
 use std::cell::RefCell;
 use std::sync::Once;
 

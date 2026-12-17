@@ -131,3 +131,9 @@ itself. Material bindings from 100 up are the engine's; a shader declares its ow
 ### Shader
 
 [//]: # (TODO: Document Shader API object, do we even need this with a sufficiently robust Material API?)
+
+### OSC
+
+`osc_create(port)` binds a UDP endpoint with its own inbox. Use port zero to pick a free port.
+Call `osc_destroy` to close it. In Python, import `Osc` from `processing_py.osc` and either
+iterate over the endpoint, call `read()`, or define `osc_event(endpoint, message)`.

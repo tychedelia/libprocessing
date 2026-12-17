@@ -68,6 +68,8 @@ pub enum ProcessingError {
     OscInvalidAddress(String),
     #[error("OSC send failed: {0}")]
     OscSendFailed(String),
+    #[error("OSC destination needs {0} bytes")]
+    OscDestinationTooSmall(usize),
     #[error("CUDA error: {0}")]
     CudaError(String),
     #[error("Compute shader not found")]

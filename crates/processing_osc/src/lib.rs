@@ -163,25 +163,23 @@ fn open(In(port): In<u16>, mut commands: Commands) -> Result<Entity> {
     Ok(commands.spawn(OscSocket { socket, port }).id())
 }
 
-fn read(
-    In((entity, limit)): In<(Entity, usize)>,
+fn refresh(
+    In(entity): In<Entity>,
     mut ports: Query<Endpoint>,
     mut buf: Local<PacketBuffer>,
-) -> Result<Vec<ReceivedOscMessage>> {
+) -> Result<usize> {
     let (socket, mut inbox) = ports
         .get_mut(entity)
         .map_err(|_| ProcessingError::OscNotFound)?;
     poll(socket, inbox.reborrow(), &mut buf);
-    if inbox.available() == 0 {
-        if let Some(reason) = &inbox.error {
-            let error = ProcessingError::OscReceiveFailed(reason.clone());
-            inbox.error = None;
-            return Err(error);
-        }
-        return Ok(Vec::new());
+    if inbox.available() == 0
+        && let Some(reason) = &inbox.error
+    {
+        let error = ProcessingError::OscReceiveFailed(reason.clone());
+        inbox.error = None;
+        return Err(error);
     }
-    let count = inbox.available().min(limit).min(MAX_MESSAGES);
-    Ok((0..count).filter_map(|_| inbox.pop()).collect())
+    Ok(inbox.available().min(MAX_MESSAGES))
 }
 
 /// Bind an IPv4 socket. Port zero requests an ephemeral port.
@@ -219,10 +217,57 @@ pub fn osc_read(entity: Entity) -> Result<Vec<ReceivedOscMessage>> {
 }
 
 pub fn osc_read_max(entity: Entity, limit: usize) -> Result<Vec<ReceivedOscMessage>> {
+    let count = osc_available(entity)?.min(limit);
+    with_inbox(entity, |mut inbox| {
+        Ok((0..count).filter_map(|_| inbox.pop()).collect())
+    })
+}
+
+/// Number of messages in the next bounded read.
+pub fn osc_available(entity: Entity) -> Result<usize> {
     app_mut(|app| {
         app.world_mut()
-            .run_system_cached_with(read, (entity, limit))
-            .expect("OSC read system failed")
+            .run_system_cached_with(refresh, entity)
+            .expect("OSC receive system failed")
+    })
+}
+
+fn with_inbox<T>(entity: Entity, f: impl FnOnce(Mut<OscInbox>) -> Result<T>) -> Result<T> {
+    app_mut(|app| {
+        f(app
+            .world_mut()
+            .get_mut::<OscInbox>(entity)
+            .ok_or(ProcessingError::OscNotFound)?)
+    })
+}
+
+/// Consume one already buffered message without polling the network.
+pub fn osc_pop(entity: Entity) -> Result<Option<ReceivedOscMessage>> {
+    with_inbox(entity, |mut inbox| {
+        if inbox.available() == 0 {
+            return Ok(None);
+        }
+        Ok(inbox.pop())
+    })
+}
+
+/// A short destination leaves the message queued.
+pub fn osc_read_packet(entity: Entity, capacity: usize) -> Result<Option<(SocketAddr, Vec<u8>)>> {
+    if osc_available(entity)? == 0 {
+        return Ok(None);
+    }
+    with_inbox(entity, |mut inbox| {
+        let Some((message, _)) = inbox.messages.front() else {
+            return Ok(None);
+        };
+        let from = message.from;
+        let bytes = encoder::encode(&OscPacket::Message(message.message.clone()))
+            .map_err(|e| ProcessingError::OscReceiveFailed(format!("{e:?}")))?;
+        if bytes.len() > capacity {
+            return Err(ProcessingError::OscDestinationTooSmall(bytes.len()));
+        }
+        inbox.pop();
+        Ok(Some((from, bytes)))
     })
 }
 
@@ -242,6 +287,23 @@ pub fn osc_send(
     });
     let bytes =
         encoder::encode(&packet).map_err(|e| ProcessingError::OscSendFailed(format!("{e:?}")))?;
+    send_packet(entity, host, port, &bytes)
+}
+
+/// Send an encoded OSC message or bundle.
+pub fn osc_send_packet(entity: Entity, host: &str, port: u16, bytes: &[u8]) -> Result<SocketAddr> {
+    if bytes.len() > 65507
+        || nests_too_deep(bytes)
+        || !matches!(decoder::decode_udp(bytes), Ok(([], _)))
+    {
+        return Err(ProcessingError::InvalidArgument(
+            "invalid OSC packet".into(),
+        ));
+    }
+    send_packet(entity, host, port, bytes)
+}
+
+fn send_packet(entity: Entity, host: &str, port: u16, bytes: &[u8]) -> Result<SocketAddr> {
     let to = resolve_ipv4(host, port).map_err(ProcessingError::OscSendFailed)?;
     app_mut(|app| {
         let socket = app
@@ -250,7 +312,7 @@ pub fn osc_send(
             .ok_or(ProcessingError::OscNotFound)?;
         socket
             .socket
-            .send_to(&bytes, to)
+            .send_to(bytes, to)
             .map_err(|e| ProcessingError::OscSendFailed(e.to_string()))?;
         Ok(to)
     })

@@ -26,12 +26,13 @@ def setup():
     print(f"listening on port {endpoint.port}, sending to {SEND_HOST}:{SEND_PORT}")
 
 
-def draw():
-    global latest_in, latest_out, was_pressed
+def osc_event(port, msg):
+    global latest_in
+    latest_in = f"{msg}  from {msg.host}:{msg.port}"
 
-    # OSC IN
-    for msg in endpoint.read():
-        latest_in = f"{msg}  from {msg.host}:{msg.port}"
+
+def draw():
+    global latest_out, was_pressed
 
     # OSC OUT
     if mouse_x != pmouse_x or mouse_y != pmouse_y:

@@ -304,3 +304,27 @@ fn only_input_flush_advances_the_inbox() {
     assert_eq!(count(), 0);
     processing_core::take_app();
 }
+
+#[test]
+fn packet_reads_leave_short_destinations_untouched() {
+    setup();
+    let a = osc_create(0).unwrap();
+    let b = osc_create(0).unwrap();
+    let to = osc_port(b).unwrap();
+    let packet =
+        encoder::encode(&OscPacket::Message(msg("/hello", vec![OscType::Int(42)]))).unwrap();
+    assert!(osc_send_packet(a, "localhost", to, b"bad").is_err());
+    osc_send_packet(a, "localhost", to, &packet).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while osc_available(b).unwrap() == 0 {
+        assert!(Instant::now() < deadline);
+    }
+    assert!(
+        matches!(osc_read_packet(b,0), Err(ProcessingError::OscDestinationTooSmall(len)) if len == packet.len())
+    );
+    let (from, bytes) = osc_read_packet(b, packet.len()).unwrap().unwrap();
+    assert_eq!(from.port(), osc_port(a).unwrap());
+    assert_eq!(bytes, packet);
+    assert!(osc_pop(b).unwrap().is_none());
+    processing_core::take_app();
+}

@@ -11,7 +11,7 @@ fn runtime_err(e: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(format!("{e}"))
 }
 
-#[pyclass(module = "processing_py.osc", unsendable)]
+#[pyclass(module = "processing_py.osc", unsendable, subclass)]
 pub struct Osc {
     entity: Option<Entity>,
 }
@@ -66,6 +66,22 @@ impl Osc {
             },
             peer,
         })
+    }
+
+    fn available(&self) -> PyResult<usize> {
+        match self.entity {
+            Some(entity) => osc_available(entity).map_err(runtime_err),
+            None => Ok(0),
+        }
+    }
+
+    fn _pop(&self) -> PyResult<Option<PyOscMessage>> {
+        let Some(entity) = self.entity else {
+            return Ok(None);
+        };
+        Ok(osc_pop(entity)
+            .map_err(runtime_err)?
+            .map(PyOscMessage::from))
     }
 
     fn read(&self) -> PyResult<Vec<PyOscMessage>> {

@@ -296,6 +296,20 @@ fn dispatch_event_callbacks(
     let err =
         |e: processing::prelude::error::ProcessingError| PyRuntimeError::new_err(format!("{e}"));
 
+    if let Ok(callback) = locals.get_item("osc_event")
+        && callback.is_callable()
+        && let Ok(ports) = module.getattr("_osc_ports")
+        && !ports.is_none()
+    {
+        // The callback can open or close endpoints.
+        let endpoints = ports.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        for endpoint in endpoints {
+            for message in endpoint.try_iter()? {
+                callback.call1((&endpoint, message?))?;
+            }
+        }
+    }
+
     let update_events = |f: &dyn Fn(&mut EventState)| {
         EVENT_STATE.with(|s| {
             let mut state = s.get();
