@@ -15,7 +15,8 @@ use processing_core::error::Result;
 use processing_input::{
     input_cursor_grab_mode, input_cursor_visible, input_flush, input_set_char,
     input_set_cursor_enter, input_set_cursor_leave, input_set_focus, input_set_key,
-    input_set_mouse_button, input_set_mouse_move, input_set_scroll, input_window_resize,
+    input_set_mouse_button, input_set_mouse_move, input_set_scroll, input_tick,
+    input_window_resize,
 };
 use processing_render::surface::{MonitorWorkarea, WindowControls};
 
@@ -380,6 +381,17 @@ impl GlfwContext {
     }
 
     pub fn poll_events(&mut self) -> bool {
+        if let Err(e) = processing_render::ci::tick() {
+            bevy::log::error!("CI capture failed: {e}");
+            return false;
+        }
+        if let Some(surface) = self.windows.first().and_then(|w| w.surface)
+            && let Err(e) = input_tick(surface)
+        {
+            bevy::log::error!("scripted input failed: {e}");
+            return false;
+        }
+
         self.glfw.poll_events();
         self.sync_monitors();
 
@@ -398,11 +410,6 @@ impl GlfwContext {
                 windows[i].window.hide();
                 windows.remove(i);
             }
-        }
-
-        if let Err(e) = processing_render::ci::tick() {
-            bevy::log::error!("CI capture failed: {e}");
-            return false;
         }
 
         // Input is accumulated per-window above; commit it once for the frame.
@@ -443,12 +450,22 @@ impl ManagedWindow {
         };
 
         let mut pending_resize: Option<(i32, i32)> = None;
+        let scripted = processing_render::ci::enabled();
         for (_, event) in glfw::flush_messages(&self.events) {
             match event {
                 WindowEvent::Close => {
                     self.window.hide();
                     return false;
                 }
+                // a capture run only sees scripted input
+                WindowEvent::CursorPos(..)
+                | WindowEvent::MouseButton(..)
+                | WindowEvent::Scroll(..)
+                | WindowEvent::Key(..)
+                | WindowEvent::Char(_)
+                | WindowEvent::CursorEnter(_)
+                | WindowEvent::Focus(_)
+                    if scripted => {}
                 WindowEvent::CursorPos(x, y) => {
                     input_set_mouse_move(surface, x as f32, y as f32).unwrap();
                 }

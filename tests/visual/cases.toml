@@ -1,4 +1,14 @@
 # Visual regression cases.
+#
+# `frame` is one frame or a list; a list writes one screenshot per frame. `input` replays
+# actions before the frame they name, inline or from a file under tests/visual:
+#   move = [x, y] or [[x, y], ...]   one point per frame, or `over = N` frames at constant speed
+#   drag = [[x, y], ...]             a move with `button` held, "left" unless given
+#   click = [x, y]                   press, then release on the next frame
+#   press, release = "left"          scroll = [x, y]
+#   key = "a"                        tap a key named like its constant: "space", "left_arrow"
+#   key_down, key_up = "shift"       char = "A"        type = "hello", two frames a character
+#   cursor = "enter" or "leave"      focus = true
 
 [defaults]
 frame = 30
@@ -348,3 +358,15 @@ name = "py_ordered_writes"
 python = "Demos/Tests/ordered_writes.py"
 frame = 3
 max_diff_percent = 0
+
+# thin \ and thick / lines; then a click's new layout with thick \ and thin /; then square caps
+[[case]]
+name = "py_gd_p_2_1_1_01"
+python = "Generative Design/01_P/P_2_1_1_01/P_2_1_1_01.py"
+frame = [10, 40, 60]
+input = [
+  { frame = 1, move = [100, 400] },
+  { frame = 11, move = [[100, 400], [500, 150]], over = 20 },
+  { frame = 35, click = [500, 150] },
+  { frame = 50, key = "2" },
+]

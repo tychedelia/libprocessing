@@ -44,6 +44,8 @@ def load_cases(only: list[str] | None = None) -> list[dict]:
         if not frames or not all(isinstance(f, int) and f > 0 for f in frames):
             sys.exit(f"cases.toml: case {name!r} needs positive frame numbers")
         case["frames"] = sorted(set(frames))
+        if not isinstance(case.get("input", []), (list, str)):
+            sys.exit(f"cases.toml: case {name!r} `input` must be a list of actions or a file")
         seen.add(name)
         cases.append(case)
     if only:
@@ -59,6 +61,33 @@ def shots(case: dict) -> list[str]:
     if len(case["frames"]) == 1:
         return [case["name"]]
     return [f"{case['name']}@{f}" for f in case["frames"]]
+
+
+def toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{k} = {toml_value(v)}" for k, v in value.items()) + " }"
+    raise TypeError(f"cannot write {value!r} as TOML")
+
+
+def input_script(case: dict, out: Path) -> Path | None:
+    """The input file a case replays: its own file, or its inline actions written out."""
+    actions = case.get("input")
+    if actions is None:
+        return None
+    if isinstance(actions, str):
+        return (HERE / actions).resolve()
+    path = out / "input" / f"{case['name']}.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("input = [\n" + "".join(f"  {toml_value(a)},\n" for a in actions) + "]\n")
+    return path
 
 
 def run(cmd: list[str], cwd: Path, env: dict | None = None) -> None:
@@ -115,6 +144,10 @@ def cmd_render(args: argparse.Namespace) -> int:
             "PROCESSING_CI_FRAME": ",".join(map(str, case["frames"])),
         }
         env.setdefault("PROCESSING_ASSET_ROOT", str(root / "assets"))
+        env.pop("PROCESSING_CI_INPUT", None)
+        script = input_script(case, out)
+        if script:
+            env["PROCESSING_CI_INPUT"] = str(script)
         if "rust" in case:
             cmd, cwd = ["cargo", "run", "--quiet", "--release", "--example", case["rust"]], root
         else:

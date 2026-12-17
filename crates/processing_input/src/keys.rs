@@ -20,7 +20,31 @@ macro_rules! key_table {
                 _ => None,
             }
         }
+
+        const CONSTANTS: &[(&str, KeyCode)] = &[$((stringify!($code), KeyCode::$key),)*];
     };
+}
+
+fn constant_name(constant: &str) -> String {
+    constant
+        .strip_prefix("KEY_")
+        .unwrap_or(constant)
+        .to_ascii_lowercase()
+}
+
+/// A key by its constant's name in lowercase, such as `"a"`, `"space"` or `"left_arrow"`.
+pub fn key_code_from_name(name: &str) -> Option<KeyCode> {
+    CONSTANTS
+        .iter()
+        .find(|(constant, _)| constant_name(constant) == name)
+        .map(|(_, key)| *key)
+}
+
+pub fn key_code_name(key: KeyCode) -> Option<String> {
+    CONSTANTS
+        .iter()
+        .find(|(_, k)| *k == key)
+        .map(|(constant, _)| constant_name(constant))
 }
 
 key_table! {

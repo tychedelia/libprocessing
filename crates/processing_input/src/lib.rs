@@ -1,4 +1,5 @@
 pub mod keys;
+mod script;
 pub mod state;
 
 use bevy::input::keyboard::{Key, KeyCode, KeyboardInput, NativeKey};
@@ -16,6 +17,7 @@ use processing_core::app_mut;
 use processing_core::error;
 
 pub use keys::{key_code_from_u32, key_code_to_u32};
+pub use script::input_tick;
 pub use state::{CursorHover, CursorPosition, LastKey, LastMouseButton};
 
 pub struct InputPlugin;
@@ -29,6 +31,9 @@ fn flushing(flushing: Res<InputFlushing>) -> bool {
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
+        if let Err(e) = script::setup(app) {
+            panic!("{e}");
+        }
         app.init_resource::<LastKey>()
             .init_resource::<LastMouseButton>()
             .init_resource::<InputFlushing>()
